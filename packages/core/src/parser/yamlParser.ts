@@ -118,50 +118,6 @@ const LOOP_KEYWORDS: readonly TaskLoopKind[] = [
   'with_sequence',
 ];
 
-const PLAY_DIRECTIVE_KEYS = new Set([
-  'name',
-  'hosts',
-  'become',
-  'become_exe',
-  'become_flags',
-  'become_method',
-  'become_user',
-  'check_mode',
-  'collections',
-  'connection',
-  'debugger',
-  'diff',
-  'environment',
-  'fact_path',
-  'force_handlers',
-  'gather_facts',
-  'gather_subset',
-  'gather_timeout',
-  'handlers',
-  'ignore_errors',
-  'ignore_unreachable',
-  'max_fail_percentage',
-  'module_defaults',
-  'no_log',
-  'order',
-  'port',
-  'post_tasks',
-  'pre_tasks',
-  'remote_user',
-  'roles',
-  'run_once',
-  'serial',
-  'strategy',
-  'tags',
-  'tasks',
-  'throttle',
-  'timeout',
-  'vars',
-  'vars_files',
-  'vars_prompt',
-  'import_playbook',
-]);
-
 function getNodeOffsets(node: unknown): [number, number] {
   if (node !== null && typeof node === 'object') {
     const candidate = node as {
@@ -749,16 +705,19 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
           .map((it) => scalarToString(it))
           .filter((s): s is string => s !== undefined);
       }
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
     if (key === 'no_log') {
       noLog = scalarToBoolean(pair.value);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
     if (key === 'become') {
       become = scalarToBoolean(pair.value);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -773,6 +732,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
           .map((it) => scalarToString(it))
           .filter((s): s is string => s !== undefined);
       }
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -1042,13 +1002,16 @@ function parsePlayMap(mapNode: YAMLMap, ctx: ParseContext): PlayNode {
       collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'become') {
       become = scalarToBoolean(pair.value);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'vars' && isMap(pair.value)) {
       vars = collectMapToRecord(pair.value);
       extractVariablesFromMap(pair.value, 'play-vars', ctx);
     } else if (key === 'vars_files') {
       varsFiles = parseVarsFilesList(pair.value, ctx);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'roles') {
       roles = parseRolesList(pair.value, ctx);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'pre_tasks') {
       preTasks = parseTaskList(pair.value, ctx);
     } else if (key === 'tasks') {
@@ -1057,7 +1020,7 @@ function parsePlayMap(mapNode: YAMLMap, ctx: ParseContext): PlayNode {
       postTasks = parseTaskList(pair.value, ctx);
     } else if (key === 'handlers') {
       handlers = parseTaskList(pair.value, ctx);
-    } else if (!PLAY_DIRECTIVE_KEYS.has(key)) {
+    } else {
       collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     }
   }
@@ -1254,8 +1217,17 @@ export function parseAnsibleDocument(
       }
     }
 
-    // Ensure any Jinja2 blocks in malformed/unparsed lines, root scalars, or unvisited nodes are captured
-    fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
+    // Ensure any Jinja2 blocks in malformed/unparsed lines or non-structured unknown docs are still captured
+    if (
+      ctx.syntaxErrors.length > 0 ||
+      (plays.length === 0 &&
+        topTasks.length === 0 &&
+        topHandlers.length === 0 &&
+        ctx.variables.length === 0 &&
+        ctx.jinjaBlocks.length === 0)
+    ) {
+      fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
+    }
 
     return {
       uri,

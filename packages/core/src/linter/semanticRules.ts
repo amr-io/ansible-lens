@@ -314,6 +314,13 @@ function getScalarKeyName(keyToken: CST.Token | null | undefined): string | unde
   if (!isFlowScalarToken(keyToken)) {
     return undefined;
   }
+  if (
+    keyToken.type === 'scalar' &&
+    !keyToken.source.includes('\n') &&
+    !keyToken.source.includes('\r')
+  ) {
+    return keyToken.source;
+  }
   return CST.resolveAsScalar(keyToken)?.value;
 }
 
@@ -1795,6 +1802,119 @@ function splitTrailingHorizontalSpacesAfterNewline(str: string): {
   return { base: str, trailingSpaces: '' };
 }
 
+function findTokenRangeBounds(node: CST.Token | null | undefined): [number, number] | undefined {
+  if (node === null || node === undefined) {
+    return undefined;
+  }
+  const srcToken = (node as { readonly offset?: number; readonly source?: string }).source;
+  const nodeOffset = (node as { readonly offset?: number }).offset;
+  if (
+    typeof nodeOffset === 'number' &&
+    nodeOffset >= 0 &&
+    typeof srcToken === 'string' &&
+    !('items' in node) &&
+    node.type !== 'block-scalar' &&
+    node.type !== 'document'
+  ) {
+    let endOff = nodeOffset + srcToken.length;
+    if ('end' in node && Array.isArray(node.end)) {
+      for (const e of node.end) {
+        if (e.offset >= 0 && typeof e.source === 'string') {
+          endOff = Math.max(endOff, e.offset + e.source.length);
+        }
+      }
+    }
+    return [nodeOffset, endOff];
+  }
+
+  let minOff = Number.POSITIVE_INFINITY;
+  let maxOff = -1;
+  const expand = (off: number, len: number): void => {
+    if (off >= 0) {
+      if (off < minOff) {
+        minOff = off;
+      }
+      if (off + len > maxOff) {
+        maxOff = off + len;
+      }
+    }
+  };
+
+  if (node.type === 'block-seq' || node.type === 'block-map' || node.type === 'flow-collection') {
+    if (node.items.length > 0) {
+      const first = node.items[0]!;
+      const last = node.items[node.items.length - 1]!;
+      for (const s of first.start) {
+        if (s.offset >= 0) {
+          expand(s.offset, s.source.length);
+          break;
+        }
+      }
+      if (minOff === Number.POSITIVE_INFINITY && node.offset >= 0) {
+        expand(node.offset, 0);
+      }
+      for (const s of last.start) {
+        expand(s.offset, s.source.length);
+      }
+      if ('key' in last && last.key !== undefined && last.key !== null) {
+        const kb = findTokenRangeBounds(last.key);
+        if (kb !== undefined) {
+          expand(kb[0], kb[1] - kb[0]);
+        }
+      }
+      if ('sep' in last && last.sep !== undefined) {
+        for (const s of last.sep) {
+          expand(s.offset, s.source.length);
+        }
+      }
+      if (last.value !== undefined) {
+        const vb = findTokenRangeBounds(last.value);
+        if (vb !== undefined) {
+          expand(vb[0], vb[1] - vb[0]);
+        }
+      }
+    } else if (node.offset >= 0) {
+      expand(node.offset, 0);
+    }
+    if (node.type === 'flow-collection') {
+      expand(node.start.offset, node.start.source.length);
+      for (const e of node.end) {
+        expand(e.offset, e.source.length);
+      }
+    }
+  } else if (node.type === 'block-scalar') {
+    for (const p of node.props) {
+      if ('source' in p && typeof p.source === 'string' && p.offset >= 0) {
+        expand(p.offset, p.source.length);
+      }
+    }
+    if (node.offset >= 0) {
+      expand(node.offset, node.source.length);
+    }
+  }
+
+  return minOff !== Number.POSITIVE_INFINITY && maxOff >= minOff ? [minOff, maxOff] : undefined;
+}
+
+function findBlockMapItemStartOffset(item: BlockMapItem): number | undefined {
+  for (const s of item.start) {
+    if (s.offset >= 0) {
+      return s.offset;
+    }
+  }
+  if ('key' in item && item.key !== undefined && item.key !== null && item.key.offset >= 0) {
+    return item.key.offset;
+  }
+  if ('sep' in item && item.sep !== undefined) {
+    for (const s of item.sep) {
+      if (s.offset >= 0) {
+        return s.offset;
+      }
+    }
+  }
+  return undefined;
+}
+
 function computeIsolatedKeyOrderEditsFromClone(
   seqItem: BlockSeqItem,
   mapNode: CST.BlockMap,
@@ -1805,50 +1925,53 @@ function computeIsolatedKeyOrderEditsFromClone(
   placeholderBase: string,
 ): readonly TextEditSpec[] {
   const startOffset = findFirstTokenOffsetInSeqItem(seqItem, mapNode.offset);
-  const childKeysToIsolate = isPlay
-    ? PLAY_TASK_LIST_KEYS
-    : isBlockTaskMap(mapNode)
-      ? BLOCK_TASK_LIST_KEYS
-      : undefined;
 
   const savedPlaceholders: SavedChildSeqPlaceholder[] = [];
-  const clonedMapItems: BlockMapItem[] = mapNode.items.map((item) => {
+  const clonedMapItems: BlockMapItem[] = mapNode.items.map((item, idx) => {
     if (!isKeyedBlockMapItem(item)) {
       return { ...item, start: [...item.start] };
     }
 
     let clonedVal: CST.Token | undefined;
     if (item.value !== undefined) {
-      if (childKeysToIsolate !== undefined && item.value.type === 'block-seq') {
-        const keyName = getScalarKeyName(item.key);
-        if (keyName !== undefined && childKeysToIsolate.has(keyName)) {
-          const origStr = CST.stringify(item.value);
-          const { base, trailingSpaces } = splitTrailingHorizontalSpacesAfterNewline(origStr);
-          const { core, endsWithNewline, trailingBlankNewlines } =
-            splitCoreAndTrailingBlankLines(base);
-          const placeholderToken = `${placeholderBase}_${savedPlaceholders.length}__`;
-          savedPlaceholders.push({
-            coreStr: core,
-            endsWithNewline,
-            placeholderToken,
-          });
-          const endTokens: CST.SourceToken[] = [
-            ...(endsWithNewline ? [makeSyntheticSourceToken('newline', '\n')] : []),
-            ...trailingBlankNewlines,
-            ...(trailingSpaces.length > 0
-              ? [makeSyntheticSourceToken('space', trailingSpaces)]
-              : []),
-          ];
-          clonedVal = {
-            type: 'scalar',
-            offset: -1,
-            indent: 0,
-            source: placeholderToken,
-            end: endTokens,
-          };
-        } else {
-          clonedVal = cloneTokenTrailingMutable(item.value);
+      if (
+        (item.value.type === 'block-seq' || item.value.type === 'block-map') &&
+        item.value.items.length > 0
+      ) {
+        let origStr: string | undefined;
+        const nextItem = mapNode.items[idx + 1];
+        const nextStart =
+          nextItem !== undefined ? findBlockMapItemStartOffset(nextItem) : undefined;
+        const seqBounds = findTokenRangeBounds(item.value);
+        if (seqBounds !== undefined) {
+          const sliceEnd =
+            nextStart !== undefined && nextStart >= seqBounds[0] ? nextStart : seqBounds[1];
+          if (sliceEnd >= seqBounds[0] && sliceEnd <= astText.length) {
+            origStr = astText.slice(seqBounds[0], sliceEnd);
+          }
         }
+        origStr ??= CST.stringify(item.value);
+        const { base, trailingSpaces } = splitTrailingHorizontalSpacesAfterNewline(origStr);
+        const { core, endsWithNewline, trailingBlankNewlines } =
+          splitCoreAndTrailingBlankLines(base);
+        const placeholderToken = `${placeholderBase}_${savedPlaceholders.length}__`;
+        savedPlaceholders.push({
+          coreStr: core,
+          endsWithNewline,
+          placeholderToken,
+        });
+        const endTokens: CST.SourceToken[] = [
+          ...(endsWithNewline ? [makeSyntheticSourceToken('newline', '\n')] : []),
+          ...trailingBlankNewlines,
+          ...(trailingSpaces.length > 0 ? [makeSyntheticSourceToken('space', trailingSpaces)] : []),
+        ];
+        clonedVal = {
+          type: 'scalar',
+          offset: -1,
+          indent: 0,
+          source: placeholderToken,
+          end: endTokens,
+        };
       } else {
         clonedVal = cloneTokenTrailingMutable(item.value);
       }
@@ -1965,14 +2088,177 @@ function computeIsolatedKeyOrderEditsFromClone(
     return computeMinimalTextEdits(beforeDoc, afterDoc);
   }
 
-  const localEdits = computeMinimalTextEdits(before, after);
-  return localEdits.map((edit) => ({
-    range: offsetIndex.rangeAt(
-      startOffset + edit.range.start.offset,
-      startOffset + edit.range.end.offset,
-    ),
-    newText: edit.newText,
-  }));
+  return buildTrimmedKeyOrderEdits(before, after, startOffset, offsetIndex);
+}
+
+function buildTrimmedKeyOrderEdits(
+  before: string,
+  after: string,
+  startOffset: number,
+  offsetIndex: OffsetIndex,
+): readonly TextEditSpec[] {
+  const minLen = Math.min(before.length, after.length);
+  let i = 0;
+  let prefixStart = 0;
+  while (i < minLen && before.charCodeAt(i) === after.charCodeAt(i)) {
+    if (before.charCodeAt(i) === 10 /* \n */) {
+      prefixStart = i + 1;
+    }
+    i += 1;
+  }
+  if (i === before.length && i === after.length) {
+    return [];
+  }
+
+  const maxSuf = minLen - prefixStart;
+  let suf = 0;
+  let suffixLen = 0;
+  while (
+    suf < maxSuf &&
+    before.charCodeAt(before.length - 1 - suf) === after.charCodeAt(after.length - 1 - suf)
+  ) {
+    suf += 1;
+    const bPrev = before.length - 1 - suf;
+    const aPrev = after.length - 1 - suf;
+    if (
+      (bPrev === prefixStart - 1 || before.charCodeAt(bPrev) === 10) &&
+      (aPrev === prefixStart - 1 || after.charCodeAt(aPrev) === 10)
+    ) {
+      suffixLen = suf;
+    }
+  }
+
+  const replaceStart = prefixStart;
+  const replaceEndBefore = before.length - suffixLen;
+  const replaceEndAfter = after.length - suffixLen;
+  if (replaceStart === replaceEndBefore && replaceStart === replaceEndAfter) {
+    return [];
+  }
+
+  return [
+    {
+      range: offsetIndex.rangeAt(startOffset + replaceStart, startOffset + replaceEndBefore),
+      newText: after.slice(replaceStart, replaceEndAfter),
+    },
+  ];
+}
+
+function tryComputeSimpleKeyOrderEdits(
+  seqItem: BlockSeqItem,
+  mapNode: CST.BlockMap,
+  astText: string,
+  offsetIndex: OffsetIndex,
+): readonly TextEditSpec[] | undefined {
+  const items = mapNode.items;
+  const n = items.length;
+  if (n < 2) {
+    return undefined;
+  }
+
+  let sawSeqInd = false;
+  for (const s of seqItem.start) {
+    if (s.type === 'seq-item-ind') {
+      sawSeqInd = true;
+    } else if (sawSeqInd && s.type === 'newline') {
+      return undefined;
+    }
+  }
+  const firstItem = items[0];
+  if (
+    !sawSeqInd ||
+    firstItem === undefined ||
+    firstItem.start.length !== 0 ||
+    !isKeyedBlockMapItem(firstItem) ||
+    firstItem.key === undefined ||
+    firstItem.key === null ||
+    firstItem.key.offset < 0
+  ) {
+    return undefined;
+  }
+
+  const firstKeyOff = firstItem.key.offset;
+  const lineStart = astText.lastIndexOf('\n', firstKeyOff - 1) + 1;
+  const mapIndentCol = firstKeyOff - lineStart;
+  if (mapIndentCol < 2) {
+    return undefined;
+  }
+  const indentPrefix = ' '.repeat(mapIndentCol);
+
+  const itemStarts: number[] = new Array<number>(n);
+  const ranks: number[] = new Array<number>(n);
+  const order: number[] = new Array<number>(n);
+  itemStarts[0] = firstKeyOff;
+  ranks[0] = getAnsibleKeyRank(getScalarKeyName(firstItem.key));
+  order[0] = 0;
+
+  for (let k = 1; k < n; k++) {
+    const item = items[k];
+    if (
+      item === undefined ||
+      !isKeyedBlockMapItem(item) ||
+      item.key === undefined ||
+      item.key === null ||
+      item.key.offset < 0
+    ) {
+      return undefined;
+    }
+    const st = findBlockMapItemStartOffset(item);
+    if (
+      st === undefined ||
+      st <= firstKeyOff ||
+      (st > 0 && astText.charCodeAt(st - 1) !== 10) ||
+      astText.slice(st, st + mapIndentCol) !== indentPrefix ||
+      item.key.offset !== st + mapIndentCol
+    ) {
+      return undefined;
+    }
+    itemStarts[k] = st;
+    ranks[k] = getAnsibleKeyRank(getScalarKeyName(item.key));
+    order[k] = k;
+  }
+
+  const bounds = findTokenRangeBounds(mapNode);
+  const lastStart = itemStarts[n - 1]!;
+  if (bounds === undefined || bounds[1] < lastStart + mapIndentCol || bounds[1] > astText.length) {
+    return undefined;
+  }
+
+  const rawSlice = astText.slice(firstKeyOff, bounds[1]);
+  const rawTail = splitTrailingHorizontalSpacesAfterNewline(rawSlice).base;
+  const endOffset = firstKeyOff + rawTail.length;
+  if (
+    rawTail.includes('\r') ||
+    rawTail.includes('#') ||
+    !rawTail.endsWith('\n') ||
+    rawTail.endsWith('\n\n')
+  ) {
+    return undefined;
+  }
+
+  const bodies: string[] = new Array<string>(n);
+  for (let k = 0; k < n; k++) {
+    const bStart = k === 0 ? firstKeyOff : itemStarts[k]! + mapIndentCol;
+    const bEnd = k < n - 1 ? itemStarts[k + 1]! : endOffset;
+    const body = astText.slice(bStart, bEnd);
+    if (!body.endsWith('\n') || body.endsWith('\n\n')) {
+      return undefined;
+    }
+    bodies[k] = body;
+  }
+
+  order.sort((a, b) => ranks[a]! - ranks[b]! || a - b);
+
+  const parts: string[] = new Array<string>(n);
+  for (let pos = 0; pos < n; pos++) {
+    const idx = order[pos]!;
+    parts[pos] = pos === 0 ? bodies[idx]! : indentPrefix + bodies[idx]!;
+  }
+  const after = parts.join('');
+  if (after === rawTail) {
+    return [];
+  }
+
+  return buildTrimmedKeyOrderEdits(rawTail, after, firstKeyOff, offsetIndex);
 }
 
 function populateKeyOrderQuickFixes(
@@ -1985,18 +2271,22 @@ function populateKeyOrderQuickFixes(
     return;
   }
 
-  const placeholderBase = createUniquePlaceholderBase(astText);
+  let placeholderBase: string | undefined;
 
   for (const v of activeViolations) {
-    const edits = computeIsolatedKeyOrderEditsFromClone(
-      v.seqItem,
-      v.mapNode,
-      v.seqIndent,
-      v.isPlay,
-      astText,
-      offsetIndex,
-      placeholderBase,
-    );
+    let edits = tryComputeSimpleKeyOrderEdits(v.seqItem, v.mapNode, astText, offsetIndex);
+    if (edits === undefined) {
+      placeholderBase ??= createUniquePlaceholderBase(astText);
+      edits = computeIsolatedKeyOrderEditsFromClone(
+        v.seqItem,
+        v.mapNode,
+        v.seqIndent,
+        v.isPlay,
+        astText,
+        offsetIndex,
+        placeholderBase,
+      );
+    }
     if (edits.length > 0) {
       const rec = records[v.recordIndex];
       if (rec !== undefined) {
@@ -2155,15 +2445,17 @@ export function lintSemanticRules(
   }
 
   const hasHash = ast.text.includes('#');
-  const inspection = inspectCstForSafetyAndComments(bundle.cstTokens, bundle.offsetIndex, hasHash);
-  if (inspection.hasCstError) {
-    return [];
+  const hasNoqa = hasHash && /noqa/i.test(ast.text);
+  let suppressions = NO_SUPPRESSIONS;
+  if (hasNoqa) {
+    const inspection = inspectCstForSafetyAndComments(bundle.cstTokens, bundle.offsetIndex, true);
+    if (inspection.hasCstError) {
+      return [];
+    }
+    if (inspection.commentSpans.length > 0) {
+      suppressions = scanFormattingSuppressions(ast.text, inspection.commentSpans);
+    }
   }
-
-  const suppressions =
-    hasHash && inspection.commentSpans.length > 0
-      ? scanFormattingSuppressions(ast.text, inspection.commentSpans)
-      : NO_SUPPRESSIONS;
 
   const effectiveKind = getEffectiveDocumentKind(bundle.cstTokens, ast.kind);
   const runTaskLevelRules = !VARIABLE_OR_INVENTORY_KINDS.has(effectiveKind);
@@ -2173,10 +2465,12 @@ export function lintSemanticRules(
   const index = bundle.offsetIndex;
 
   // 1. Walk jinja[spacing] across all single-line value flow scalars in the stream
-  for (const tok of bundle.cstTokens) {
-    if (tok.type === 'document') {
-      const rootOpaque = hasOpaqueTagToken(tok.start);
-      scanJinjaSpacingInDocument(tok.value, rootOpaque, index, records);
+  if (ast.text.includes('{')) {
+    for (const tok of bundle.cstTokens) {
+      if (tok.type === 'document') {
+        const rootOpaque = hasOpaqueTagToken(tok.start);
+        scanJinjaSpacingInDocument(tok.value, rootOpaque, index, records);
+      }
     }
   }
 

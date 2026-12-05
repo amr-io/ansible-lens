@@ -720,8 +720,8 @@ function parseValidFqcnCollection(moduleName: string): string | undefined {
 function lintTask(
   task: TaskNode,
   registry: IMetadataRegistry,
-  knownModuleNames: readonly string[],
-  loadedCollections: ReadonlySet<string>,
+  getKnownModuleNames: () => readonly string[],
+  getLoadedCollections: () => ReadonlySet<string>,
   diagnostics: LintDiagnostic[],
 ): void {
   // 1. name-missing
@@ -756,42 +756,45 @@ function lintTask(
   // 2. Module lookup, unknown-module, deprecated-module, fqcn, params
   const moduleSpec = registry.getModule(task.moduleName);
 
-  if (!moduleSpec && knownModuleNames.length > 0) {
-    const fqcnCollection = parseValidFqcnCollection(task.moduleName);
-    if (
-      fqcnCollection !== undefined &&
-      !loadedCollections.has(fqcnCollection) &&
-      fqcnCollection !== 'ansible.builtin' &&
-      fqcnCollection !== 'ansible.legacy'
-    ) {
-      diagnostics.push({
-        ruleId: 'unknown-module',
-        message: `Collection metadata not loaded for '${fqcnCollection}' (module '${task.moduleName}').`,
-        severity: 'info',
-        range: task.moduleRange,
-        quickFixes: [],
-      });
-    } else {
-      const closest = findClosestMatch(task.moduleName, knownModuleNames);
-      const quickFixes: QuickFixAction[] = closest
-        ? [
-            {
-              title: `Replace with '${closest}'`,
-              ruleId: 'unknown-module',
-              isPreferred: true,
-              safety: 'unsafe',
-              edits: [{ range: task.moduleRange, newText: closest }],
-            },
-          ]
-        : [];
-      const hint = closest ? ` Did you mean '${closest}'?` : '';
-      diagnostics.push({
-        ruleId: 'unknown-module',
-        message: `Unknown Ansible module '${task.moduleName}'.${hint}`,
-        severity: 'error',
-        range: task.moduleRange,
-        quickFixes,
-      });
+  if (!moduleSpec) {
+    const knownModuleNames = getKnownModuleNames();
+    if (knownModuleNames.length > 0) {
+      const fqcnCollection = parseValidFqcnCollection(task.moduleName);
+      if (
+        fqcnCollection !== undefined &&
+        !getLoadedCollections().has(fqcnCollection) &&
+        fqcnCollection !== 'ansible.builtin' &&
+        fqcnCollection !== 'ansible.legacy'
+      ) {
+        diagnostics.push({
+          ruleId: 'unknown-module',
+          message: `Collection metadata not loaded for '${fqcnCollection}' (module '${task.moduleName}').`,
+          severity: 'info',
+          range: task.moduleRange,
+          quickFixes: [],
+        });
+      } else {
+        const closest = findClosestMatch(task.moduleName, knownModuleNames);
+        const quickFixes: QuickFixAction[] = closest
+          ? [
+              {
+                title: `Replace with '${closest}'`,
+                ruleId: 'unknown-module',
+                isPreferred: true,
+                safety: 'unsafe',
+                edits: [{ range: task.moduleRange, newText: closest }],
+              },
+            ]
+          : [];
+        const hint = closest ? ` Did you mean '${closest}'?` : '';
+        diagnostics.push({
+          ruleId: 'unknown-module',
+          message: `Unknown Ansible module '${task.moduleName}'.${hint}`,
+          severity: 'error',
+          range: task.moduleRange,
+          quickFixes,
+        });
+      }
     }
   }
 
@@ -1561,31 +1564,44 @@ export function lintAnsibleDocument(
   checkRoleVariablePrefixNaming(ast, tasks, diagnostics);
   checkUndefinedVariables(ast, tasks, effectiveOptions, diagnostics);
 
-  const registeredModules = registry.listModules();
-  const knownModuleNames: string[] = [];
-  if (registeredModules.length > 0) {
-    const seen = new Set<string>();
-    for (const mod of registeredModules) {
-      if (!seen.has(mod.fqcn)) {
-        seen.add(mod.fqcn);
-        knownModuleNames.push(mod.fqcn);
-      }
-      if (!seen.has(mod.shortName)) {
-        seen.add(mod.shortName);
-        knownModuleNames.push(mod.shortName);
+  let cachedKnownModuleNames: string[] | undefined;
+  const getKnownModuleNames = (): readonly string[] => {
+    if (cachedKnownModuleNames !== undefined) {
+      return cachedKnownModuleNames;
+    }
+    const registeredModules = registry.listModules();
+    const names: string[] = [];
+    if (registeredModules.length > 0) {
+      const seen = new Set<string>();
+      for (const mod of registeredModules) {
+        if (!seen.has(mod.fqcn)) {
+          seen.add(mod.fqcn);
+          names.push(mod.fqcn);
+        }
+        if (!seen.has(mod.shortName)) {
+          seen.add(mod.shortName);
+          names.push(mod.shortName);
+        }
       }
     }
-  }
+    cachedKnownModuleNames = names;
+    return cachedKnownModuleNames;
+  };
 
-  const loadedCollections = new Set(registry.listCollections());
+  let cachedLoadedCollections: ReadonlySet<string> | undefined;
+  const getLoadedCollections = (): ReadonlySet<string> => {
+    cachedLoadedCollections ??= new Set(registry.listCollections());
+    return cachedLoadedCollections;
+  };
+
   for (const task of tasks) {
-    lintTask(task, registry, knownModuleNames, loadedCollections, diagnostics);
+    lintTask(task, registry, getKnownModuleNames, getLoadedCollections, diagnostics);
   }
 
   diagnostics.push(...lintSemanticRules(ast, registry, effectiveOptions));
 
   let filteredDiagnostics: readonly LintDiagnostic[] = diagnostics;
-  if (ast.text.includes('#')) {
+  if (ast.text.includes('#') && /noqa/i.test(ast.text)) {
     let taskStartLineByRangeLine: Map<number, number> | undefined;
     if (tasks.length > 0) {
       taskStartLineByRangeLine = new Map<number, number>();

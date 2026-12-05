@@ -610,12 +610,14 @@ export function scanNoqaSuppressions(text: string): FormattingSuppressionInfo {
  * Filters `diagnostics` according to inline and own-line-above `# noqa` pragmas in `text`.
  * Optionally honors task-header line `# noqa` pragmas via `taskStartLineByRangeLine`.
  */
+const HAS_NOQA_RE = /noqa/i;
+
 export function filterDiagnosticsByNoqa(
   diagnostics: readonly LintDiagnostic[],
   text: string,
   taskStartLineByRangeLine?: ReadonlyMap<number, number>,
 ): readonly LintDiagnostic[] {
-  if (diagnostics.length === 0 || !text.includes('#')) {
+  if (diagnostics.length === 0 || !text.includes('#') || !HAS_NOQA_RE.test(text)) {
     return diagnostics;
   }
   const suppressions = scanNoqaSuppressions(text);
