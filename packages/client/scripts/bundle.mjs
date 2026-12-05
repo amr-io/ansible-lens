@@ -67,6 +67,11 @@ if (fs.existsSync(rootChangelog)) {
   fs.copyFileSync(rootChangelog, path.resolve(clientRoot, 'CHANGELOG.md'));
 }
 
+const rootNotices = path.resolve(repoRoot, 'THIRD_PARTY_NOTICES.md');
+if (fs.existsSync(rootNotices)) {
+  fs.copyFileSync(rootNotices, path.resolve(clientRoot, 'THIRD_PARTY_NOTICES.md'));
+}
+
 await esbuild.build({
   ...sharedOptions,
   sourcemap: true,

@@ -15,7 +15,8 @@
   },
   "categories": [
     "Programming Languages",
-    "Linters"
+    "Linters",
+    "Formatters"
   ],
   "keywords": [
     "ansible-lint",
@@ -53,8 +54,8 @@
           "markdownEnumDescriptions": [
             "Syntax and module schema validation only.",
             "Minimal checks plus security, idempotency, and undefined-variable detection (excludes role-prefix naming).",
-            "All 24 lint and project integrity rules at their default severities.",
-            "All 24 rules enabled, with all warnings elevated to errors."
+            "All 30 clean-room rules (lint and project integrity) at their default severities.",
+            "All 30 clean-room rules enabled, with all warnings elevated to errors."
           ],
           "default": "moderate",
           "description": "Lint strictness profile controlling active rules and warning severity."
@@ -80,6 +81,32 @@
           },
           "default": [],
           "markdownDescription": "Variable names passed at runtime (via `-e` / `--extra-vars` or CI) to exempt from `undefined-variable` warnings."
+        },
+        "ansibleLens.format.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable Ansible Lens CST document & range formatting for Ansible YAML files."
+        },
+        "ansibleLens.format.keyOrder": {
+          "type": "boolean",
+          "default": true,
+          "description": "Canonicalize Ansible play, task, handler, and block key ordering (`name` first; `block`/`rescue`/`always` last)."
+        },
+        "ansibleLens.format.jinjaSpacing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Normalize spacing inside single-line Jinja2 `{{ ... }}` and `{% ... %}` expressions when formatting."
+        },
+        "ansibleLens.format.lineLength": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 160,
+          "markdownDescription": "Maximum YAML line length enforced by `yaml[line-length]` when `.yamllint` does not configure one (0 disables)."
+        },
+        "ansibleLens.format.applySafeFixes": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Also apply deterministic safe semantic fixes (`fqcn`, `no-free-form`, `name[casing]`, `no-jinja-when`) during `Format Document`. Leave `false` for pure layout formatting and run them via `source.fixAll.ansibleLens`."
         },
         "ansibleLens.metadata.autoDownload": {
           "type": "boolean",
@@ -141,6 +168,11 @@
         "command": "ansibleLens.copyDiagnosticsInfo",
         "category": "Ansible Lens",
         "title": "Copy Diagnostics Info"
+      },
+      {
+        "command": "ansibleLens.formatDocument",
+        "category": "Ansible Lens",
+        "title": "Format Document"
       }
     ],
     "grammars": [

@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { shouldActivateForDocument, workspaceHasAnsibleCfg } from '../src/activation.js';
 import { createClientLogger } from '../src/logger.js';
 
 const CLIENT_ROOT = fs.existsSync(path.resolve(process.cwd(), 'packages/client/package.json'))
   ? path.resolve(process.cwd(), 'packages/client')
   : path.resolve(process.cwd());
+const REPO_ROOT = path.resolve(CLIENT_ROOT, '../..');
 
 describe('Ansible Lens VS Code Client — Smart Hybrid Activation, Grammar, Logger & Assets', () => {
   it('activates dynamically on Ansible YAML files and ansible languageId', () => {
@@ -138,6 +139,7 @@ describe('Ansible Lens VS Code Client — Smart Hybrid Activation, Grammar, Logg
       'ansibleLens.refreshMetadata',
       'ansibleLens.convertFileToFqcn',
       'ansibleLens.copyDiagnosticsInfo',
+      'ansibleLens.formatDocument',
     ]);
 
     const grammarEntry = pkgJson.contributes.grammars[0];
@@ -263,5 +265,384 @@ describe('ansible-lens-docs virtual document helpers', () => {
     // Non-matching edits return undefined
     expect(evaluateJinjaBraceAutoSpace('msg: "{{ foo }}"', 12, 0, ' ')).toBeUndefined();
     expect(evaluateJinjaBraceAutoSpace('msg: "{}"', 7, 0, ' ')).toBeUndefined();
+  });
+});
+
+describe('Stage 4 formatter manifest, notices, and client wiring', () => {
+  it('declares Formatters category, 30-rule profile descriptions, format settings, and formatDocument command', () => {
+    interface ConfigProperty {
+      readonly type?: string;
+      readonly minimum?: number;
+      readonly default?: unknown;
+      readonly description?: string;
+      readonly markdownDescription?: string;
+      readonly markdownEnumDescriptions?: readonly string[];
+    }
+    const pkgJson = JSON.parse(fs.readFileSync(path.join(CLIENT_ROOT, 'package.json'), 'utf8')) as {
+      readonly categories: readonly string[];
+      readonly contributes: {
+        readonly configuration: {
+          readonly properties: Readonly<Record<string, ConfigProperty>>;
+        };
+        readonly commands: readonly {
+          readonly command: string;
+          readonly category: string;
+          readonly title: string;
+        }[];
+      };
+    };
+
+    expect(pkgJson.categories).toEqual(['Programming Languages', 'Linters', 'Formatters']);
+
+    const profileProp = pkgJson.contributes.configuration.properties['ansibleLens.lint.profile'];
+    expect(profileProp?.markdownEnumDescriptions).toHaveLength(4);
+    expect(profileProp?.markdownEnumDescriptions?.[2]).toContain('All 30 clean-room rules');
+    expect(profileProp?.markdownEnumDescriptions?.[3]).toContain('All 30 clean-room rules');
+    expect(profileProp?.markdownEnumDescriptions?.join(' ')).not.toContain('24');
+
+    const props = pkgJson.contributes.configuration.properties;
+    expect(props['ansibleLens.format.enabled']).toEqual({
+      type: 'boolean',
+      default: true,
+      description: 'Enable Ansible Lens CST document & range formatting for Ansible YAML files.',
+    });
+    expect(props['ansibleLens.format.keyOrder']).toEqual({
+      type: 'boolean',
+      default: true,
+      description:
+        'Canonicalize Ansible play, task, handler, and block key ordering (`name` first; `block`/`rescue`/`always` last).',
+    });
+    expect(props['ansibleLens.format.jinjaSpacing']).toEqual({
+      type: 'boolean',
+      default: true,
+      description:
+        'Normalize spacing inside single-line Jinja2 `{{ ... }}` and `{% ... %}` expressions when formatting.',
+    });
+    expect(props['ansibleLens.format.lineLength']).toEqual({
+      type: 'integer',
+      minimum: 0,
+      default: 160,
+      markdownDescription:
+        'Maximum YAML line length enforced by `yaml[line-length]` when `.yamllint` does not configure one (0 disables).',
+    });
+    expect(props['ansibleLens.format.applySafeFixes']).toEqual({
+      type: 'boolean',
+      default: false,
+      markdownDescription:
+        'Also apply deterministic safe semantic fixes (`fqcn`, `no-free-form`, `name[casing]`, `no-jinja-when`) during `Format Document`. Leave `false` for pure layout formatting and run them via `source.fixAll.ansibleLens`.',
+    });
+
+    expect(pkgJson.contributes.commands).toContainEqual({
+      command: 'ansibleLens.formatDocument',
+      category: 'Ansible Lens',
+      title: 'Format Document',
+    });
+  });
+
+  it('ships packages/client/THIRD_PARTY_NOTICES.md synced with root THIRD_PARTY_NOTICES.md', () => {
+    const clientNoticesPath = path.join(CLIENT_ROOT, 'THIRD_PARTY_NOTICES.md');
+    const rootNoticesPath = path.join(REPO_ROOT, 'THIRD_PARTY_NOTICES.md');
+    expect(fs.existsSync(clientNoticesPath)).toBe(true);
+    expect(fs.readFileSync(clientNoticesPath, 'utf8')).toBe(
+      fs.readFileSync(rootNoticesPath, 'utf8'),
+    );
+  });
+
+  it('exports COMMAND_FORMAT_DOCUMENT, watches lint config files, and applies formatting edits', async () => {
+    vi.resetModules();
+
+    const registeredCommands = new Map<string, () => Promise<unknown>>();
+    const outputLines: string[] = [];
+    const createdWatchers: Array<{ readonly glob: string; readonly dispose: () => void }> = [];
+    const appliedEdits: Array<{
+      readonly replacements: readonly {
+        readonly uri: string;
+        readonly startLine: number;
+        readonly startChar: number;
+        readonly endLine: number;
+        readonly endChar: number;
+        readonly newText: string;
+      }[];
+    }> = [];
+    const applyEditMock = vi.fn(
+      async (edit: {
+        readonly replacements: readonly {
+          readonly uri: string;
+          readonly startLine: number;
+          readonly startChar: number;
+          readonly endLine: number;
+          readonly endChar: number;
+          readonly newText: string;
+        }[];
+      }) => {
+        appliedEdits.push(edit);
+        return true;
+      },
+    );
+
+    interface MockEditor {
+      readonly document: {
+        readonly uri: { readonly fsPath: string; toString(): string };
+        readonly languageId: string;
+        getText(): string;
+        lineAt(line: number): { readonly text: string };
+        positionAt(offset: number): { readonly line: number; readonly character: number };
+      };
+      readonly options: {
+        readonly tabSize: number | string;
+        readonly insertSpaces: boolean | string;
+      };
+    }
+
+    let currentEditor: MockEditor | undefined = {
+      document: {
+        uri: {
+          fsPath: '/workspace/site.yml',
+          toString: () => 'file:///workspace/site.yml',
+        },
+        languageId: 'yaml',
+        getText: () => '- name: Demo\n  hosts: all\n',
+        lineAt: () => ({ text: '- name: Demo' }),
+        positionAt: () => ({ line: 0, character: 0 }),
+      },
+      options: { tabSize: 2, insertSpaces: true },
+    };
+
+    class MockPosition {
+      public constructor(
+        public readonly line: number,
+        public readonly character: number,
+      ) {}
+    }
+
+    class MockRange {
+      public constructor(
+        public readonly start: MockPosition,
+        public readonly end: MockPosition,
+      ) {}
+    }
+
+    class MockWorkspaceEdit {
+      public readonly replacements: Array<{
+        readonly uri: string;
+        readonly startLine: number;
+        readonly startChar: number;
+        readonly endLine: number;
+        readonly endChar: number;
+        readonly newText: string;
+      }> = [];
+
+      public replace(uri: { toString(): string }, range: MockRange, newText: string): void {
+        this.replacements.push({
+          uri: uri.toString(),
+          startLine: range.start.line,
+          startChar: range.start.character,
+          endLine: range.end.line,
+          endChar: range.end.character,
+          newText,
+        });
+      }
+    }
+
+    vi.doMock('vscode', () => ({
+      Position: MockPosition,
+      Range: MockRange,
+      WorkspaceEdit: MockWorkspaceEdit,
+      StatusBarAlignment: { Right: 2 },
+      TextDocumentChangeReason: { Undo: 1, Redo: 2 },
+      Uri: {
+        parse: (value: string) => ({ fsPath: value, toString: () => value }),
+      },
+      window: {
+        get activeTextEditor(): MockEditor | undefined {
+          return currentEditor;
+        },
+        createOutputChannel: () => ({
+          appendLine: (line: string) => {
+            outputLines.push(line);
+          },
+          dispose: vi.fn(),
+        }),
+        createStatusBarItem: () => ({
+          text: '',
+          tooltip: '',
+          command: '',
+          show: vi.fn(),
+          dispose: vi.fn(),
+        }),
+        onDidChangeActiveTextEditor: () => ({ dispose: vi.fn() }),
+        showInformationMessage: vi.fn(),
+      },
+      workspace: {
+        workspaceFolders: [],
+        getConfiguration: () => ({
+          get: <T>(_key: string, defaultValue: T): T => defaultValue,
+        }),
+        createFileSystemWatcher: (glob: string) => {
+          const watcher = { glob, dispose: vi.fn() };
+          createdWatchers.push(watcher);
+          return watcher;
+        },
+        onDidOpenTextDocument: () => ({ dispose: vi.fn() }),
+        onDidChangeTextDocument: () => ({ dispose: vi.fn() }),
+        onDidChangeConfiguration: () => ({ dispose: vi.fn() }),
+        registerTextDocumentContentProvider: () => ({ dispose: vi.fn() }),
+        applyEdit: applyEditMock,
+      },
+      commands: {
+        registerCommand: (id: string, handler: () => Promise<unknown>) => {
+          registeredCommands.set(id, handler);
+          return { dispose: vi.fn() };
+        },
+        executeCommand: vi.fn(),
+      },
+      env: {
+        openExternal: vi.fn(),
+        clipboard: { writeText: vi.fn() },
+      },
+    }));
+
+    let capturedClientOptions:
+      | {
+          readonly initializationOptions?: unknown;
+          readonly synchronize?: { readonly fileEvents?: unknown };
+        }
+      | undefined;
+    const sendRequestMock = vi.fn(async (method: string, _params?: unknown) => {
+      if (method === 'ansibleLens/getMetadataStatus') {
+        return { collectionsCount: 1, modulesCount: 100 };
+      }
+      if (method === 'ansibleLens/formatDocument') {
+        return [
+          {
+            range: {
+              start: { line: 0, character: 0 },
+              end: { line: 2, character: 0 },
+            },
+            newText: '---\n- name: Demo\n  hosts: all\n',
+          },
+        ];
+      }
+      return undefined;
+    });
+
+    class MockLanguageClient {
+      public constructor(
+        _id: string,
+        _name: string,
+        _serverOptions: unknown,
+        clientOptions: {
+          readonly initializationOptions?: unknown;
+          readonly synchronize?: { readonly fileEvents?: unknown };
+        },
+      ) {
+        capturedClientOptions = clientOptions;
+      }
+
+      public isRunning(): boolean {
+        return true;
+      }
+
+      public async start(): Promise<void> {
+        return undefined;
+      }
+
+      public async stop(): Promise<void> {
+        return undefined;
+      }
+
+      public onNotification(): { dispose: () => void } {
+        return { dispose: vi.fn() };
+      }
+
+      public async sendRequest(method: string, params?: unknown): Promise<unknown> {
+        return sendRequestMock(method, params);
+      }
+    }
+
+    vi.doMock('vscode-languageclient/node.js', () => ({
+      DidChangeConfigurationNotification: { type: 'workspace/didChangeConfiguration' },
+      LanguageClient: MockLanguageClient,
+      TransportKind: { ipc: 1 },
+    }));
+
+    const extModule = await import('../src/extension.js');
+    expect(extModule.COMMAND_FORMAT_DOCUMENT).toBe('ansibleLens.formatDocument');
+
+    const subscriptions: Array<{ dispose(): unknown }> = [];
+    const mockContext = {
+      subscriptions,
+      asAbsolutePath: (rel: string) => path.join(CLIENT_ROOT, rel),
+      extension: { packageJSON: { version: '0.1.2' } },
+    };
+
+    try {
+      await extModule.activate(mockContext as never);
+
+      expect(createdWatchers.map((w) => w.glob)).toEqual([
+        '**/*.{yml,yaml,ini,cfg,j2}',
+        '**/.ansible-lint{,.yml,.yaml}',
+        '**/.yamllint{,.yml,.yaml}',
+      ]);
+      expect(capturedClientOptions?.synchronize?.fileEvents).toEqual(createdWatchers);
+      for (const watcher of createdWatchers) {
+        expect(subscriptions).toContain(watcher);
+      }
+
+      expect(capturedClientOptions?.initializationOptions).toMatchObject({
+        format: {
+          enabled: true,
+          keyOrder: true,
+          jinjaSpacing: true,
+          lineLength: 160,
+          applySafeFixes: false,
+        },
+      });
+
+      const formatHandler = registeredCommands.get(extModule.COMMAND_FORMAT_DOCUMENT);
+      expect(formatHandler).toBeDefined();
+      await formatHandler?.();
+
+      expect(sendRequestMock).toHaveBeenCalledWith('ansibleLens/formatDocument', {
+        uri: 'file:///workspace/site.yml',
+        text: '- name: Demo\n  hosts: all\n',
+        options: {
+          tabSize: 2,
+          insertSpaces: true,
+        },
+      });
+      expect(applyEditMock).toHaveBeenCalledTimes(1);
+      expect(appliedEdits[0]?.replacements).toEqual([
+        {
+          uri: 'file:///workspace/site.yml',
+          startLine: 0,
+          startChar: 0,
+          endLine: 2,
+          endChar: 0,
+          newText: '---\n- name: Demo\n  hosts: all\n',
+        },
+      ]);
+
+      // Empty edits skip workspace.applyEdit
+      sendRequestMock.mockResolvedValueOnce([]);
+      await formatHandler?.();
+      expect(applyEditMock).toHaveBeenCalledTimes(1);
+
+      // Errors from server are logged cleanly and never thrown
+      sendRequestMock.mockRejectedValueOnce(new Error('formatter boom'));
+      await expect(formatHandler?.()).resolves.toBeUndefined();
+      expect(outputLines.some((line) => line.includes('Failed to format document'))).toBe(true);
+
+      // Missing active editor exits early without sending request
+      currentEditor = undefined;
+      const callsBeforeNoEditor = sendRequestMock.mock.calls.length;
+      await formatHandler?.();
+      expect(sendRequestMock.mock.calls.length).toBe(callsBeforeNoEditor);
+    } finally {
+      await extModule.deactivate();
+      vi.doUnmock('vscode');
+      vi.doUnmock('vscode-languageclient/node.js');
+      vi.resetModules();
+    }
   });
 });
