@@ -2,7 +2,7 @@
   "name": "ansible-lens",
   "displayName": "Ansible Lens",
   "description": "Fast Ansible language server, IntelliSense, and <20ms linter for YAML & Jinja2. No Python, WSL, or Docker.",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "publisher": "amr-io",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -161,8 +161,8 @@
     "test:e2e": "npm run build && node dist/e2e/runTest.cjs"
   },
   "dependencies": {
-    "@ansible-lens/core": "0.1.2",
-    "@ansible-lens/server": "0.1.2",
+    "@ansible-lens/core": "0.2.0",
+    "@ansible-lens/server": "0.2.0",
     "vscode-languageclient": "^9.0.1"
   },
   "galleryBanner": {

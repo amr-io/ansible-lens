@@ -4,6 +4,17 @@ All notable changes to **Ansible Lens** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0](https://github.com/amr-io/ansible-lens/compare/v0.1.2...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* **core:** add clean-room CST Ansible formatter and project config discovery ([c5f6cfa](https://github.com/amr-io/ansible-lens/commit/c5f6cfa2f8ac870c41c94f91fcf55476a90777cf))
+* **core:** add config discovery, Jinja spacing, suppression, and minimal diff ([9eb4abe](https://github.com/amr-io/ansible-lens/commit/9eb4abe4145462bc7c02ab6d926bea24fcf4c99e))
+* **formatter:** add clean-room YAML CST formatter and range formatting ([aa7f606](https://github.com/amr-io/ansible-lens/commit/aa7f606e817170aa9c748aea36a45bd9c4364c63))
+* **linter:** add yaml[line-length], O(N) CST/Jinja fast-paths, and &lt;20ms perf suite ([a3ff904](https://github.com/amr-io/ansible-lens/commit/a3ff904b0035d8c42fd7cb233fad9c9402ed84fc))
+* **parser:** register !vault and !unsafe custom YAML tags and formatter contracts ([d87c2e5](https://github.com/amr-io/ansible-lens/commit/d87c2e5d1db073ba382a9512cd43ce481dc74220))
+
 ## [Unreleased]
 
 ### Changed
