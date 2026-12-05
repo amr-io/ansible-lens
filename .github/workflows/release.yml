@@ -2,8 +2,9 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,8 +14,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      upload_url: ${{ steps.release.outputs.upload_url }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
     name: Build, Verify & Publish Release
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     environment: marketplace
     permissions:
@@ -22,13 +42,14 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Checkout repository
+      - name: Checkout tagged release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
           persist-credentials: false
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: npm
@@ -36,16 +57,34 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify package.json version matches git tag
+      - name: Verify all workspace package.json versions match git tag
+        env:
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          CLIENT_VERSION="$(node -p "require('./packages/client/package.json').version")"
-          ROOT_VERSION="$(node -p "require('./package.json').version")"
-          echo "Tag version: ${TAG_VERSION}, client package.json: ${CLIENT_VERSION}, root package.json: ${ROOT_VERSION}"
-          if [ "${TAG_VERSION}" != "${CLIENT_VERSION}" ] || [ "${TAG_VERSION}" != "${ROOT_VERSION}" ]; then
-            echo "::error::Version mismatch: git tag v${TAG_VERSION} does not match package.json (${ROOT_VERSION}) or packages/client/package.json (${CLIENT_VERSION})."
-            exit 1
-          fi
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG_NAME || "";
+            const expected = tag.startsWith("v") ? tag.slice(1) : tag;
+            if (!expected) {
+              console.error("::error::Missing TAG_NAME output from release-please.");
+              process.exit(1);
+            }
+            const manifests = [
+              "package.json",
+              "packages/core/package.json",
+              "packages/server/package.json",
+              "packages/client/package.json",
+              "scripts/metadata-builder/package.json",
+            ];
+            for (const file of manifests) {
+              const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (pkg.version !== expected) {
+                console.error(`::error::Version mismatch in ${file}: expected ${expected}, found ${pkg.version}`);
+                process.exit(1);
+              }
+            }
+            console.log(`Verified all ${manifests.length} package.json manifests match v${expected}`);
+          '
 
       - name: Security audit (high+)
         run: npm audit --audit-level=high
@@ -76,17 +115,16 @@ jobs:
         with:
           subject-path: packages/client/*.vsix
 
-      - name: Create GitHub Release with VSIX, SBOM, and SHA256SUMS.txt
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+      - name: Upload VSIX, SBOM, and SHA256SUMS.txt to GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            packages/client/*.vsix
-            sbom.cdx.json
-            SHA256SUMS.txt
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: >-
+          gh release upload "${TAG_NAME}"
+          packages/client/*.vsix sbom.cdx.json SHA256SUMS.txt --clobber
 
       - name: Publish to Visual Studio Marketplace (OIDC Trusted Publishing)
         run: npx --no-install @vscode/vsce publish --oidc --packagePath packages/client/*.vsix
+
+      - name: Publish to Open VSX (OIDC Trusted Publishing)
+        run: npx --no-install ovsx publish --trusted-publishing packages/client/*.vsix
