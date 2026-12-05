@@ -389,7 +389,12 @@ export type LintRuleId =
   | 'unknown-inventory-host'
   | 'undefined-variable'
   | 'var-naming[no-role-prefix]'
-  | 'yaml[line-length]';
+  | 'yaml[line-length]'
+  | 'no-free-form'
+  | 'name[casing]'
+  | 'no-jinja-when'
+  | 'jinja[spacing]'
+  | 'key-order';
 
 /** Configuration options passed to `lintAnsibleDocument`. */
 export interface LintOptions {
@@ -403,6 +408,8 @@ export interface LintOptions {
   readonly ruleOverrides?: Readonly<Record<string, LintSeverity | 'off'>>;
   /** Maximum line length enforced by `yaml[line-length]` (default `160`; `<= 0` disables). */
   readonly lineLength?: number;
+  /** Discovered `.ansible-lint` / `.yamllint` project configuration. */
+  readonly projectConfig?: AnsibleProjectConfig;
 }
 
 /** Text replacement edit for a Quick-Fix or formatting action. */
@@ -417,6 +424,8 @@ export interface QuickFixAction {
   readonly ruleId: LintRuleId;
   readonly edits: readonly TextEditSpec[];
   readonly isPreferred?: boolean;
+  /** Semantic safety classification for automatic `source.fixAll.ansibleLens` application. */
+  readonly safety?: 'safe' | 'unsafe';
 }
 
 /** Static lint or project-integrity diagnostic emitted by `@ansible-lens/core`. */
@@ -530,5 +539,27 @@ export interface FormatDocumentResult {
   readonly formattedText: string;
   readonly edits: readonly TextEditSpec[];
   readonly changed: boolean;
+  readonly skippedReason?: FormatSkipReason;
+}
+
+/** Configuration options for safe multi-pass `applySafeAutoFixes`. */
+export interface FixAllOptions {
+  /** CST formatting options (honored when `includeFormatting !== false`). */
+  readonly formatterOptions?: FormatterOptions;
+  /** Lint options passed to `lintAnsibleDocument` across convergence passes. */
+  readonly lintOptions?: LintOptions;
+  /** Whether to also apply semantics-preserving CST layout formatting (default `true`). */
+  readonly includeFormatting?: boolean;
+  /** Maximum multi-pass convergence iterations (default `5`). */
+  readonly maxPasses?: number;
+}
+
+/** Result returned by `applySafeAutoFixes`. */
+export interface FixAllResult {
+  readonly formattedText: string;
+  readonly edits: readonly TextEditSpec[];
+  readonly changed: boolean;
+  readonly appliedRules: readonly LintRuleId[];
+  readonly passes: number;
   readonly skippedReason?: FormatSkipReason;
 }

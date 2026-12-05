@@ -76,6 +76,13 @@ function getKeyName(keyToken: CST.Token | null | undefined): string | undefined 
     return undefined;
   }
   if (
+    keyToken.type === 'scalar' &&
+    !keyToken.source.includes('\n') &&
+    !keyToken.source.includes('\r')
+  ) {
+    return keyToken.source;
+  }
+  if (
     keyToken.type === 'scalar' ||
     keyToken.type === 'single-quoted-scalar' ||
     keyToken.type === 'double-quoted-scalar'

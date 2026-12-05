@@ -8,11 +8,13 @@ import type {
   CodeAction,
   CompletionItem,
   Connection,
+  FormattingOptions,
   Hover,
   InitializeParams,
   InitializeResult,
   Location,
   LocationLink,
+  TextEdit,
 } from 'vscode-languageserver/node.js';
 import { TextDocument } from 'vscode-languageserver-textdocument';
 import {
@@ -75,6 +77,10 @@ function extractServerSettings(raw: unknown): ServerSettings | undefined {
     typeof root['lint'] === 'object' && root['lint'] !== null
       ? (root['lint'] as Record<string, unknown>)
       : undefined;
+  const formatObj =
+    typeof root['format'] === 'object' && root['format'] !== null
+      ? (root['format'] as Record<string, unknown>)
+      : undefined;
   const metadataObj =
     typeof root['metadata'] === 'object' && root['metadata'] !== null
       ? (root['metadata'] as Record<string, unknown>)
@@ -110,6 +116,27 @@ function extractServerSettings(raw: unknown): ServerSettings | undefined {
               : {}),
             ...(Array.isArray(lintObj['extraVars'])
               ? { extraVars: lintObj['extraVars'] as string[] }
+              : {}),
+          },
+        }
+      : {}),
+    ...(formatObj
+      ? {
+          format: {
+            ...(typeof formatObj['enabled'] === 'boolean' ? { enabled: formatObj['enabled'] } : {}),
+            ...(typeof formatObj['keyOrder'] === 'boolean'
+              ? { keyOrder: formatObj['keyOrder'] }
+              : {}),
+            ...(typeof formatObj['jinjaSpacing'] === 'boolean'
+              ? { jinjaSpacing: formatObj['jinjaSpacing'] }
+              : {}),
+            ...(typeof formatObj['lineLength'] === 'number' &&
+            Number.isInteger(formatObj['lineLength']) &&
+            formatObj['lineLength'] >= 0
+              ? { lineLength: formatObj['lineLength'] }
+              : {}),
+            ...(typeof formatObj['applySafeFixes'] === 'boolean'
+              ? { applySafeFixes: formatObj['applySafeFixes'] }
               : {}),
           },
         }
@@ -282,8 +309,14 @@ export function bindLanguageServer(
         hoverProvider: true,
         definitionProvider: true,
         referencesProvider: true,
+        documentFormattingProvider: true,
+        documentRangeFormattingProvider: true,
         codeActionProvider: {
-          codeActionKinds: ['quickfix', 'source.fixAll.ansible-lens.fqcn'],
+          codeActionKinds: [
+            'quickfix',
+            'source.fixAll.ansibleLens',
+            'source.fixAll.ansible-lens.fqcn',
+          ],
         },
       },
     };
@@ -450,7 +483,27 @@ export function bindLanguageServer(
 
   connection.onCodeAction((params): CodeAction[] => {
     const doc = documents.get(params.textDocument.uri);
-    return engine.getCodeActions(params.textDocument.uri, params.range, doc?.getText());
+    return engine.getCodeActions(
+      params.textDocument.uri,
+      params.range,
+      doc?.getText(),
+      params.context.only,
+    );
+  });
+
+  connection.onDocumentFormatting((params): TextEdit[] => {
+    const doc = documents.get(params.textDocument.uri);
+    return engine.formatDocument(params.textDocument.uri, doc?.getText(), params.options);
+  });
+
+  connection.onDocumentRangeFormatting((params): TextEdit[] => {
+    const doc = documents.get(params.textDocument.uri);
+    return engine.formatRange(
+      params.textDocument.uri,
+      params.range,
+      doc?.getText(),
+      params.options,
+    );
   });
 
   connection.onRequest('ansibleLens/getMetadataStatus', () => ({
@@ -470,6 +523,21 @@ export function bindLanguageServer(
       modulesCount: engine.getRegistry().listModules().length,
     };
   });
+
+  connection.onRequest(
+    'ansibleLens/formatDocument',
+    (params?: {
+      readonly uri?: string;
+      readonly text?: string;
+      readonly options?: FormattingOptions;
+    }): TextEdit[] => {
+      if (!params || typeof params.uri !== 'string' || params.uri.length === 0) {
+        return [];
+      }
+      const doc = documents.get(params.uri);
+      return engine.formatDocument(params.uri, params.text ?? doc?.getText(), params.options);
+    },
+  );
 
   connection.onRequest(
     'ansibleLens/getDiagnosticsInfo',

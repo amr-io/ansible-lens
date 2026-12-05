@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import type { AnsibleProjectConfig } from '../../src/contracts/types.js';
 import { lintAnsibleDocument } from '../../src/linter/index.js';
+import { parseAnsibleDocument } from '../../src/parser/index.js';
 import {
   createTestMetadataRegistry,
   makeAst,
@@ -367,5 +369,86 @@ describe('lintAnsibleDocument — all clean-room rules & Quick-Fixes', () => {
 
     const customWidthDiags = lintAnsibleDocument(ast, registry, { lineLength: 400 });
     expect(customWidthDiags.some((d) => d.ruleId === 'yaml[line-length]')).toBe(false);
+  });
+
+  it('tags Safe vs Unsafe QuickFixes accurately and honors # noqa plus .ansible-lint/.yamllint projectConfig', () => {
+    const registry = createTestMetadataRegistry();
+    const playbook = [
+      '---',
+      '- name: lowercase play',
+      '  hosts: all',
+      '  become: yes',
+      '  tasks:',
+      '    - name: suppressed shell task # noqa: no-changed-when, fqcn[action-core]',
+      '      shell: echo "{{ undefined_extra_var }}"',
+      '    # noqa: package-latest',
+      '    - name: install curl',
+      '      ansible.builtin.apt:',
+      '        name: curl',
+      '        state: latest',
+      '    - name: active truthy and jinja spacing',
+      '      ansible.builtin.debug:',
+      '        msg: "{{greeting}}"',
+      '      when: "{{ check_flag }}"',
+      '',
+    ].join('\n');
+
+    const ast = parseAnsibleDocument('file:///ws/site.yml', playbook, 'playbook');
+    const diags = lintAnsibleDocument(ast, registry, {
+      knownVariables: new Set(['greeting', 'check_flag']),
+    });
+
+    // Task-line `# noqa` suppressed `no-changed-when` and `fqcn`, while own-line `# noqa` suppressed `package-latest`
+    expect(diags.some((d) => d.ruleId === 'no-changed-when')).toBe(false);
+    expect(diags.some((d) => d.ruleId === 'fqcn')).toBe(false);
+    expect(diags.some((d) => d.ruleId === 'package-latest')).toBe(false);
+
+    const safeRulesExpected = new Set([
+      'yaml-truthy',
+      'name[casing]',
+      'no-jinja-when',
+      'jinja[spacing]',
+    ]);
+    for (const ruleId of safeRulesExpected) {
+      const diag = diags.find((d) => d.ruleId === ruleId);
+      expect(diag).toBeDefined();
+      expect(diag?.quickFixes[0]?.safety).toBe('safe');
+    }
+
+    const unsafeDiag = diags.find((d) => d.ruleId === 'undefined-variable');
+    expect(unsafeDiag?.quickFixes[0]?.safety ?? 'unsafe').toBe('unsafe');
+
+    // Legacy rule override key `yaml[truthy]` disables `yaml-truthy`
+    const legacyDisabled = lintAnsibleDocument(ast, registry, {
+      ruleOverrides: { 'yaml[truthy]': 'off' },
+    });
+    expect(legacyDisabled.some((d) => d.ruleId === 'yaml-truthy')).toBe(false);
+
+    // projectConfig drives profile, skipList, warnList, extraVars, and yamllint lineLengthMax
+    const projectConfig: AnsibleProjectConfig = {
+      rootDir: '/ws',
+      ansibleLint: {
+        profile: 'production',
+        skipList: ['name[casing]'],
+        warnList: ['yaml[truthy]'],
+        enableList: [],
+        writeList: [],
+        writeExcludeList: [],
+        excludePaths: [],
+        extraVars: { undefined_extra_var: 'ok' },
+      },
+      yamllint: {
+        lineLengthMax: 15,
+      },
+    };
+    const cfgDiags = lintAnsibleDocument(ast, registry, {
+      knownVariables: new Set(['greeting', 'check_flag']),
+      projectConfig,
+    });
+    expect(cfgDiags.some((d) => d.ruleId === 'name[casing]')).toBe(false);
+    expect(cfgDiags.some((d) => d.ruleId === 'undefined-variable')).toBe(false);
+    expect(cfgDiags.find((d) => d.ruleId === 'yaml-truthy')?.severity).toBe('warning');
+    expect(cfgDiags.find((d) => d.ruleId === 'jinja[spacing]')?.severity).toBe('error');
+    expect(cfgDiags.some((d) => d.ruleId === 'yaml[line-length]')).toBe(true);
   });
 });

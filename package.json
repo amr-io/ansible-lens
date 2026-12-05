@@ -23,7 +23,7 @@
     "format:check": "prettier --check \"**/*.{ts,js,mjs,cjs,json,md,yml,yaml}\"",
     "test": "npm run test:coverage && npm run test:perf",
     "test:coverage": "vitest run --coverage --exclude packages/core/test/linter/perf.test.ts",
-    "test:perf": "vitest run packages/core/test/linter/perf.test.ts",
+    "test:perf": "vitest run --pool=threads packages/core/test/linter/perf.test.ts",
     "test:unit": "vitest run",
     "package:vsix": "npm --workspace=packages/client run package:vsix",
     "prepare": "husky || true",

@@ -16,11 +16,14 @@ import type {
   TaskNode,
   TaskParamNode,
 } from '../contracts/types.js';
+import { doesRuleSpecMatch, filterDiagnosticsByNoqa } from '../formatter/suppression.js';
 import { findClosestMatch } from '../intelligence/similarity.js';
 import { advancePosition } from '../parser/sourceMap.js';
 import { checkLineLength } from './lineLength.js';
+import { lintSemanticRules } from './semanticRules.js';
 
 export { checkLineLength } from './lineLength.js';
+export { lintSemanticRules } from './semanticRules.js';
 
 const DEFAULT_FQCN_MAP: Readonly<Record<string, string>> = {
   apt: 'ansible.builtin.apt',
@@ -388,6 +391,7 @@ function validateTaskParams(
               title: `Replace with '${closest}'`,
               ruleId: 'unknown-param',
               isPreferred: true,
+              safety: 'unsafe',
               edits: [{ range: param.keyRange, newText: closest }],
             },
           ]
@@ -417,6 +421,7 @@ function validateTaskParams(
                 title: `Replace with '${closestChoice}'`,
                 ruleId: 'invalid-choice',
                 isPreferred: true,
+                safety: 'unsafe',
                 edits: [{ range: param.valueRange, newText: closestChoice }],
               },
             ]
@@ -524,6 +529,7 @@ function lintSyntaxAndYamlBasics(
             title: `Replace '${rawValue}' with '${normalized}'`,
             ruleId: 'yaml-truthy',
             isPreferred: true,
+            safety: 'safe',
             edits: [{ range, newText: normalized }],
           },
         ]
@@ -558,6 +564,7 @@ function buildNoChangedWhenQuickFix(task: TaskNode): QuickFixAction | undefined 
     title: 'Add changed_when: false',
     ruleId: 'no-changed-when',
     isPreferred: false,
+    safety: 'unsafe',
     edits: [
       {
         range: { start: insertPos, end: insertPos },
@@ -578,6 +585,7 @@ function buildNoLogQuickFix(task: TaskNode): QuickFixAction {
     title: 'Add no_log: true to task',
     ruleId: 'hardcoded-secret',
     isPreferred: false,
+    safety: 'unsafe',
     edits: [
       {
         range: { start: insertPos, end: insertPos },
@@ -622,6 +630,7 @@ function checkHardcodedSecrets(
             title: `Replace with Jinja2 variable '{{ ${varPlaceholder} }}'`,
             ruleId: 'hardcoded-secret',
             isPreferred: true,
+            safety: 'unsafe',
             edits: [{ range: param.valueRange, newText: `'{{ ${varPlaceholder} }}'` }],
           },
           buildNoLogQuickFix(task),
@@ -654,6 +663,7 @@ function checkHardcodedSecrets(
           title: `Replace with Jinja2 variable '{{ ${varPlaceholder} }}'`,
           ruleId: 'hardcoded-secret',
           isPreferred: true,
+          safety: 'unsafe',
           edits: [{ range: variable.valueRange, newText: `'{{ ${varPlaceholder} }}'` }],
         },
       ],
@@ -710,8 +720,8 @@ function parseValidFqcnCollection(moduleName: string): string | undefined {
 function lintTask(
   task: TaskNode,
   registry: IMetadataRegistry,
-  knownModuleNames: readonly string[],
-  loadedCollections: ReadonlySet<string>,
+  getKnownModuleNames: () => readonly string[],
+  getLoadedCollections: () => ReadonlySet<string>,
   diagnostics: LintDiagnostic[],
 ): void {
   // 1. name-missing
@@ -731,6 +741,7 @@ function lintTask(
         {
           title: `Add 'name:' to task`,
           ruleId: 'name-missing',
+          safety: 'unsafe',
           edits: [
             {
               range: { start: insertPos, end: insertPos },
@@ -745,41 +756,45 @@ function lintTask(
   // 2. Module lookup, unknown-module, deprecated-module, fqcn, params
   const moduleSpec = registry.getModule(task.moduleName);
 
-  if (!moduleSpec && knownModuleNames.length > 0) {
-    const fqcnCollection = parseValidFqcnCollection(task.moduleName);
-    if (
-      fqcnCollection !== undefined &&
-      !loadedCollections.has(fqcnCollection) &&
-      fqcnCollection !== 'ansible.builtin' &&
-      fqcnCollection !== 'ansible.legacy'
-    ) {
-      diagnostics.push({
-        ruleId: 'unknown-module',
-        message: `Collection metadata not loaded for '${fqcnCollection}' (module '${task.moduleName}').`,
-        severity: 'info',
-        range: task.moduleRange,
-        quickFixes: [],
-      });
-    } else {
-      const closest = findClosestMatch(task.moduleName, knownModuleNames);
-      const quickFixes: QuickFixAction[] = closest
-        ? [
-            {
-              title: `Replace with '${closest}'`,
-              ruleId: 'unknown-module',
-              isPreferred: true,
-              edits: [{ range: task.moduleRange, newText: closest }],
-            },
-          ]
-        : [];
-      const hint = closest ? ` Did you mean '${closest}'?` : '';
-      diagnostics.push({
-        ruleId: 'unknown-module',
-        message: `Unknown Ansible module '${task.moduleName}'.${hint}`,
-        severity: 'error',
-        range: task.moduleRange,
-        quickFixes,
-      });
+  if (!moduleSpec) {
+    const knownModuleNames = getKnownModuleNames();
+    if (knownModuleNames.length > 0) {
+      const fqcnCollection = parseValidFqcnCollection(task.moduleName);
+      if (
+        fqcnCollection !== undefined &&
+        !getLoadedCollections().has(fqcnCollection) &&
+        fqcnCollection !== 'ansible.builtin' &&
+        fqcnCollection !== 'ansible.legacy'
+      ) {
+        diagnostics.push({
+          ruleId: 'unknown-module',
+          message: `Collection metadata not loaded for '${fqcnCollection}' (module '${task.moduleName}').`,
+          severity: 'info',
+          range: task.moduleRange,
+          quickFixes: [],
+        });
+      } else {
+        const closest = findClosestMatch(task.moduleName, knownModuleNames);
+        const quickFixes: QuickFixAction[] = closest
+          ? [
+              {
+                title: `Replace with '${closest}'`,
+                ruleId: 'unknown-module',
+                isPreferred: true,
+                safety: 'unsafe',
+                edits: [{ range: task.moduleRange, newText: closest }],
+              },
+            ]
+          : [];
+        const hint = closest ? ` Did you mean '${closest}'?` : '';
+        diagnostics.push({
+          ruleId: 'unknown-module',
+          message: `Unknown Ansible module '${task.moduleName}'.${hint}`,
+          severity: 'error',
+          range: task.moduleRange,
+          quickFixes,
+        });
+      }
     }
   }
 
@@ -791,6 +806,7 @@ function lintTask(
             title: `Replace with '${alt}'`,
             ruleId: 'deprecated-module',
             isPreferred: true,
+            safety: 'unsafe',
             edits: [{ range: task.moduleRange, newText: alt }],
           },
         ]
@@ -817,6 +833,7 @@ function lintTask(
             title: `Expand to FQCN '${canonicalFqcn}'`,
             ruleId: 'fqcn',
             isPreferred: true,
+            safety: 'safe',
             edits: [{ range: task.moduleRange, newText: canonicalFqcn }],
           },
         ]
@@ -874,6 +891,7 @@ function lintTask(
               {
                 title: `Replace module with '${rule.suggestedModule}'`,
                 ruleId: 'command-instead-of-module',
+                safety: 'unsafe',
                 edits: [{ range: task.moduleRange, newText: rule.suggestedModule }],
               },
             ],
@@ -899,6 +917,7 @@ function lintTask(
             title: `Replace 'latest' with 'present'`,
             ruleId: 'package-latest',
             isPreferred: true,
+            safety: 'unsafe',
             edits: [{ range: stateParam.valueRange, newText: 'present' }],
           },
         ],
@@ -926,6 +945,7 @@ function lintTask(
             {
               title: `Add explicit 'mode: "0644"'`,
               ruleId: 'risky-file-permissions',
+              safety: 'unsafe',
               edits: [
                 {
                   range: { start: insertOffset, end: insertOffset },
@@ -951,6 +971,7 @@ function lintTask(
                 title: `Restrict mode to '0755'`,
                 ruleId: 'risky-file-permissions',
                 isPreferred: true,
+                safety: 'unsafe',
                 edits: [{ range: modeParam.valueRange, newText: "'0755'" }],
               },
             ],
@@ -1098,6 +1119,7 @@ function checkRoleVariablePrefixNaming(
           title: `Rename to '${suggested}'`,
           ruleId: 'var-naming[no-role-prefix]',
           isPreferred: true,
+          safety: 'unsafe',
           edits: [{ range, newText: suggested }],
         },
       ],
@@ -1287,6 +1309,9 @@ function checkUndefinedVariables(
   options: LintOptions | undefined,
   diagnostics: LintDiagnostic[],
 ): void {
+  if (ast.jinjaBlocks.length === 0) {
+    return;
+  }
   const known = new Set<string>();
   if (options?.knownVariables) {
     for (const v of options.knownVariables) {
@@ -1400,6 +1425,7 @@ function checkUndefinedVariables(
               title: `Did you mean '${closest}'?`,
               ruleId: 'undefined-variable',
               isPreferred: true,
+              safety: 'unsafe',
               edits: [{ range: targetRange, newText: closest }],
             },
           ]
@@ -1430,23 +1456,48 @@ const BASIC_PROFILE_EXCLUDED_RULES: ReadonlySet<LintRuleId> = new Set([
   'var-naming[no-role-prefix]',
 ]);
 
+function resolveRuleOverride(
+  ruleId: LintRuleId,
+  overrides: Readonly<Record<string, LintSeverity | 'off'>>,
+): LintSeverity | 'off' | undefined {
+  const exact = overrides[ruleId];
+  if (exact !== undefined) {
+    return exact;
+  }
+  for (const [spec, sev] of Object.entries(overrides)) {
+    if (doesRuleSpecMatch(spec, ruleId)) {
+      return sev;
+    }
+  }
+  return undefined;
+}
+
 /**
- * Applies `profile` and per-rule `ruleOverrides` filtering/severity adjustments to a list of diagnostics.
+ * Applies `profile`, `.ansible-lint` `skipList`/`warnList`, and per-rule `ruleOverrides`
+ * filtering/severity adjustments to a list of diagnostics.
  */
 export function applyLintConfiguration(
   diagnostics: readonly LintDiagnostic[],
   options?: LintOptions,
 ): readonly LintDiagnostic[] {
-  if (!options?.profile && !options?.ruleOverrides) {
+  const ansibleLintCfg = options?.projectConfig?.ansibleLint;
+  if (!options?.profile && !options?.ruleOverrides && !ansibleLintCfg) {
     return diagnostics;
   }
-  const profile = options.profile ?? 'moderate';
-  const overrides = options.ruleOverrides ?? {};
+  const profile = options?.profile ?? ansibleLintCfg?.profile ?? 'moderate';
+  const overrides = options?.ruleOverrides ?? {};
+  const skipList = ansibleLintCfg?.skipList ?? [];
+  const warnList = ansibleLintCfg?.warnList ?? [];
   const out: LintDiagnostic[] = [];
 
   for (const diag of diagnostics) {
-    const override = overrides[diag.ruleId];
+    const override = resolveRuleOverride(diag.ruleId, overrides);
     if (override === 'off') {
+      continue;
+    }
+    const isSkippedByConfig =
+      override === undefined && skipList.some((spec) => doesRuleSpecMatch(spec, diag.ruleId));
+    if (isSkippedByConfig) {
       continue;
     }
     if (override === undefined) {
@@ -1457,56 +1508,116 @@ export function applyLintConfiguration(
         continue;
       }
     }
+    const isWarnListed =
+      override === undefined && warnList.some((spec) => doesRuleSpecMatch(spec, diag.ruleId));
     const effectiveSeverity: LintSeverity =
       override !== undefined
         ? override
-        : profile === 'production' && diag.severity === 'warning'
-          ? 'error'
-          : diag.severity;
+        : isWarnListed
+          ? diag.severity === 'error'
+            ? 'warning'
+            : diag.severity
+          : profile === 'production' && diag.severity === 'warning'
+            ? 'error'
+            : diag.severity;
     out.push(effectiveSeverity === diag.severity ? diag : { ...diag, severity: effectiveSeverity });
   }
   return out;
 }
 
+function buildEffectiveLintOptions(options: LintOptions | undefined): LintOptions | undefined {
+  const cfg = options?.projectConfig;
+  if (!cfg) {
+    return options;
+  }
+  const cfgExtraVars = cfg.ansibleLint?.extraVars ? Object.keys(cfg.ansibleLint.extraVars) : [];
+  const mergedExtraVars =
+    cfgExtraVars.length > 0
+      ? Array.from(new Set([...(options?.extraVars ?? []), ...cfgExtraVars]))
+      : options?.extraVars;
+  const resolvedLineLength =
+    options?.lineLength ??
+    (cfg.yamllint?.lineLengthDisabled === true ? 0 : cfg.yamllint?.lineLengthMax);
+
+  return {
+    ...options,
+    ...(mergedExtraVars !== undefined ? { extraVars: mergedExtraVars } : {}),
+    ...(resolvedLineLength !== undefined ? { lineLength: resolvedLineLength } : {}),
+  };
+}
+
 /**
- * Runs all clean-room static lint rules and produces diagnostics with 1-click Quick-Fixes.
+ * Runs all clean-room static lint rules (including semantic rules and `# noqa` filtering)
+ * and produces diagnostics with Safe / Unsafe 1-click Quick-Fixes.
  */
 export function lintAnsibleDocument(
   ast: AnsibleDocumentAst,
   registry: IMetadataRegistry,
   options?: LintOptions,
 ): readonly LintDiagnostic[] {
+  const effectiveOptions = buildEffectiveLintOptions(options);
   const diagnostics: LintDiagnostic[] = [];
   const tasks = collectAllTasks(ast);
 
   lintSyntaxAndYamlBasics(ast, tasks, diagnostics);
   if (ast.kind !== 'template') {
-    diagnostics.push(...checkLineLength(ast.text, options?.lineLength ?? 160));
+    diagnostics.push(...checkLineLength(ast.text, effectiveOptions?.lineLength ?? 160));
   }
   checkHardcodedSecrets(ast, tasks, diagnostics);
   checkRoleVariablePrefixNaming(ast, tasks, diagnostics);
-  checkUndefinedVariables(ast, tasks, options, diagnostics);
+  checkUndefinedVariables(ast, tasks, effectiveOptions, diagnostics);
 
-  const registeredModules = registry.listModules();
-  const knownModuleNames: string[] = [];
-  if (registeredModules.length > 0) {
-    const seen = new Set<string>();
-    for (const mod of registeredModules) {
-      if (!seen.has(mod.fqcn)) {
-        seen.add(mod.fqcn);
-        knownModuleNames.push(mod.fqcn);
-      }
-      if (!seen.has(mod.shortName)) {
-        seen.add(mod.shortName);
-        knownModuleNames.push(mod.shortName);
+  let cachedKnownModuleNames: string[] | undefined;
+  const getKnownModuleNames = (): readonly string[] => {
+    if (cachedKnownModuleNames !== undefined) {
+      return cachedKnownModuleNames;
+    }
+    const registeredModules = registry.listModules();
+    const names: string[] = [];
+    if (registeredModules.length > 0) {
+      const seen = new Set<string>();
+      for (const mod of registeredModules) {
+        if (!seen.has(mod.fqcn)) {
+          seen.add(mod.fqcn);
+          names.push(mod.fqcn);
+        }
+        if (!seen.has(mod.shortName)) {
+          seen.add(mod.shortName);
+          names.push(mod.shortName);
+        }
       }
     }
-  }
+    cachedKnownModuleNames = names;
+    return cachedKnownModuleNames;
+  };
 
-  const loadedCollections = new Set(registry.listCollections());
+  let cachedLoadedCollections: ReadonlySet<string> | undefined;
+  const getLoadedCollections = (): ReadonlySet<string> => {
+    cachedLoadedCollections ??= new Set(registry.listCollections());
+    return cachedLoadedCollections;
+  };
+
   for (const task of tasks) {
-    lintTask(task, registry, knownModuleNames, loadedCollections, diagnostics);
+    lintTask(task, registry, getKnownModuleNames, getLoadedCollections, diagnostics);
   }
 
-  return applyLintConfiguration(diagnostics, options);
+  diagnostics.push(...lintSemanticRules(ast, registry, effectiveOptions));
+
+  let filteredDiagnostics: readonly LintDiagnostic[] = diagnostics;
+  if (ast.text.includes('#') && /noqa/i.test(ast.text)) {
+    let taskStartLineByRangeLine: Map<number, number> | undefined;
+    if (tasks.length > 0) {
+      taskStartLineByRangeLine = new Map<number, number>();
+      for (const task of tasks) {
+        const startLine = task.range.start.line;
+        const endLine = task.range.end.line;
+        for (let line = startLine; line <= endLine; line++) {
+          taskStartLineByRangeLine.set(line, startLine);
+        }
+      }
+    }
+    filteredDiagnostics = filterDiagnosticsByNoqa(diagnostics, ast.text, taskStartLineByRangeLine);
+  }
+
+  return applyLintConfiguration(filteredDiagnostics, effectiveOptions);
 }

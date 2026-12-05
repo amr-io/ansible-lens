@@ -5,13 +5,13 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/amr-io/ansible-lens/badge)](https://scorecard.dev/viewer/?uri=github.com/amr-io/ansible-lens)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Fast Ansible language server, IntelliSense, and <20ms linter for YAML & Jinja2 — no Python, WSL, or Docker required.**
+**Fast Ansible language server, IntelliSense, <20ms linter, and CST formatter for YAML & Jinja2 — no Python, WSL, or Docker required.**
 
 ---
 
 ## Why Ansible Lens?
 
-Editing Ansible playbooks shouldn't require installing Python virtual environments, WSL2, or Docker containers just to get hover docs, autocomplete, and linting. **Ansible Lens** is a pure TypeScript Language Server & extension for **VS Code, Cursor, Windsurf, and VSCodium** powered by pre-compiled static collection metadata packs. It works identically out of the box on **Windows, macOS, and Linux** in milliseconds.
+Editing Ansible playbooks shouldn't require installing Python virtual environments, WSL2, or Docker containers just to get hover docs, autocomplete, formatting, and linting. **Ansible Lens** is a pure TypeScript Language Server & extension for **VS Code, Cursor, Windsurf, and VSCodium** powered by pre-compiled static collection metadata packs. It works identically out of the box on **Windows, macOS, and Linux** in milliseconds.
 
 ---
 
@@ -34,7 +34,9 @@ Editing Ansible playbooks shouldn't require installing Python virtual environmen
 ## Key Features
 
 - **No Python, WSL, or Docker:** Runs natively in pure Node.js/TypeScript on Windows, macOS, and Linux. Never spawns `ansible-playbook` or `ansible-lint` subprocesses while you type.
-- **Instant (<20ms) Fault-Tolerant Linting:** Concrete Syntax Tree (CST) YAML + Jinja2 scanner with 24 clean-room MIT-licensed rules, 1-click Quick-Fixes (`Convert File to FQCN`, Levenshtein _"Did you mean?"_, `var-naming[no-role-prefix]`), and debounced incremental revalidation.
+- **Instant (<20ms) Parse + Lint + Pure CST Formatter:** Concrete Syntax Tree (CST) YAML + Jinja2 engine with **30** clean-room MIT-licensed rules and a semantics-preserving CST formatter (`Format Document`, `Format Selection`, `Ansible Lens: Format Document`) that enforces canonical `key-order`, `jinja[spacing]`, and `yaml[truthy]` with comment preservation and minimal targeted diffs.
+- **Safe vs. Unsafe Auto-Fix Model (`source.fixAll.ansibleLens`):** Applies strictly safe, deterministic multi-pass fixes (`fqcn`, `no-free-form`, `jinja[spacing]`, `yaml-truthy`, `key-order`, `name[casing]`, `no-jinja-when`) automatically on save, while keeping opinionated/destructive Quick-Fixes (`hardcoded-secret`, `package-latest`, `risky-file-permissions`, `no-changed-when`, `var-naming[no-role-prefix]`) strictly behind manual `Ctrl+.` / `Cmd+.` confirmation.
+- **Native `.ansible-lint` & `.yamllint` Discovery & Protections:** Automatically discovers and live-reloads `.ansible-lint` (`profile`, `skip_list`, `warn_list`, `write_list`, `write_exclude_list`, `exclude_paths`, `extra_vars`) and `.yamllint` (`line-length`, `indentation`, `truthy`, `document-start`, `comments`, `empty-lines`, `braces`, `brackets`), honors `# noqa`, `# fmt: off/on`, `# fmt: skip`, and `# prettier-ignore`, and preserves `!vault |`, `!unsafe`, `{% raw %}`, and syntax-broken YAML verbatim.
 - **Pylance-Style Hover & `Ctrl+Click` Module Docs:** Rich Markdown hover cards with parameter tables, defaults, `choices`, and return schemas — plus configurable `Ctrl+Click` (`renderedPreview`, `openInBrowser`, or `disabled`) with no permanent underlines.
 - **`register:` Return-Value Type Inference (`loop:`-Aware):** Autocompletes registered fields (e.g. `webapp_version_file.stat.exists`, `.rc`, `.stdout`, and `.results[].*` when `loop:` is used) across tasks, multi-line `when:` lists, and `.j2` templates.
 - **22-Level Cross-File Variable Intelligence & `.j2` Templates:** Tracks `defaults/`, `vars/`, `group_vars/`, `host_vars/`, relative `vars_files:` (with `missing-vars-file` validation & cache eviction), `include_vars:`, inventory, `set_fact:`, and `register:`, with scoped completion ranking (`0_` role-local → `1_` shared → `2_` other roles → `3_` magic vars) and smart `{{ | }}` auto-spacing.
@@ -46,17 +48,18 @@ Editing Ansible playbooks shouldn't require installing Python virtual environmen
 
 ## Comparison: Ansible Lens vs. `redhat.ansible`
 
-| Feature                                                 | **Ansible Lens** (`amr-io.ansible-lens`)           | **Red Hat Ansible** (`redhat.ansible`)          |
-| :------------------------------------------------------ | :------------------------------------------------- | :---------------------------------------------- |
-| **Native Windows support (no WSL/Docker)**              | **Yes — 100% native**                              | Requires WSL or Execution Environment container |
-| **Python / `ansible-core` / `ansible-lint` required**   | **No**                                             | Required for linting & full module docs         |
-| **Lint latency (300-line playbook)**                    | **~10.7 ms** (in-process)                          | ~2,622 ms (Python `ansible-lint` subprocess)    |
-| **Smart `redhat.vscode-yaml` coexistence**              | **Yes** (auto-detects Ansible vs. K8s/GHA/Compose) | Requires changing language mode to `ansible`    |
-| **`register:` return-value autocomplete**               | **Yes** (`loop:`-aware & nested `.stat.*`)         | Limited                                         |
-| **22-level variable precedence hover**                  | **Yes**                                            | No                                              |
-| **`.j2` template IntelliSense & `{{ \| }}` auto-space** | **Yes**                                            | Limited                                         |
-| **License**                                             | **MIT** (clean-room TypeScript)                    | GPL-3.0 (`ansible-lint` / `ansible-core`)       |
-| **Telemetry**                                           | **No telemetry**                                   | Optional Red Hat telemetry                      |
+| Feature                                                 | **Ansible Lens** (`amr-io.ansible-lens`)                         | **Red Hat Ansible** (`redhat.ansible`)                       |
+| :------------------------------------------------------ | :--------------------------------------------------------------- | :----------------------------------------------------------- |
+| **Native Windows support (no WSL/Docker)**              | **Yes — 100% native**                                            | Requires WSL or Execution Environment container              |
+| **Python / `ansible-core` / `ansible-lint` required**   | **No**                                                           | Required for linting & full module docs                      |
+| **Lint latency (300-line playbook)**                    | **~10.7 ms** (in-process)                                        | ~2,622 ms (Python `ansible-lint` subprocess)                 |
+| **Pure CST formatting & safe autofix**                  | **Yes — <20ms CST + comment-safe (`source.fixAll.ansibleLens`)** | External `ansible-lint --fix` / Prettier (slow or non-aware) |
+| **Smart `redhat.vscode-yaml` coexistence**              | **Yes** (auto-detects Ansible vs. K8s/GHA/Compose)               | Requires changing language mode to `ansible`                 |
+| **`register:` return-value autocomplete**               | **Yes** (`loop:`-aware & nested `.stat.*`)                       | Limited                                                      |
+| **22-level variable precedence hover**                  | **Yes**                                                          | No                                                           |
+| **`.j2` template IntelliSense & `{{ \| }}` auto-space** | **Yes**                                                          | Limited                                                      |
+| **License**                                             | **MIT** (clean-room TypeScript)                                  | GPL-3.0 (`ansible-lint` / `ansible-core`)                    |
+| **Telemetry**                                           | **No telemetry**                                                 | Optional Red Hat telemetry                                   |
 
 ---
 
@@ -110,10 +113,10 @@ Works across Open VSX-compatible editors including **Cursor, Windsurf, VSCodium,
 
 ## Documentation
 
-- **[Lint & Project Integrity Rules (`docs/rules.md`)](./docs/rules.md)** — All 24 clean-room rules, profiles, Bad vs. Good examples, and Quick-Fixes.
-- **[Configuration Reference (`docs/configuration.md`)](./docs/configuration.md)** — Every `ansibleLens.*` setting (`lint.*`, `metadata.*`, `jinja.autoSpaceBraces`, `ansible.rootPaths`, `docs.ctrlClickBehavior`) and command.
+- **[Lint & Project Integrity Rules (`docs/rules.md`)](./docs/rules.md)** — All 30 clean-room rules, profiles, Bad vs. Good examples, `# noqa` pragmas, and Safe vs. Unsafe Quick-Fixes.
+- **[Configuration Reference (`docs/configuration.md`)](./docs/configuration.md)** — Every `ansibleLens.*` setting (`lint.*`, `format.*`, `metadata.*`, `jinja.autoSpaceBraces`, `ansible.rootPaths`, `docs.ctrlClickBehavior`), `.ansible-lint`/`.yamllint` discovery, `# fmt`/`# noqa` suppressions, `redhat.vscode-yaml` coexistence, and commands.
 - **[Troubleshooting Guide (`docs/troubleshooting.md`)](./docs/troubleshooting.md)** — Windows & nested monorepos, `redhat.vscode-yaml` coexistence, and air-gapped `manifestUrl` mirror setup.
-- **[Architecture (`ARCHITECTURE.md`)](./ARCHITECTURE.md)** & **[ADRs (`docs/adr/`)](./docs/adr/)** — Design decisions and monorepo structure.
+- **[Architecture (`ARCHITECTURE.md`)](./ARCHITECTURE.md)** & **[ADRs (`docs/adr/`)](./docs/adr/)** — Design decisions (including [ADR 0005](./docs/adr/0005-cst-ansible-formatter.md) CST formatter & autofix architecture) and monorepo structure.
 
 ---
 

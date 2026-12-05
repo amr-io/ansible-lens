@@ -2,6 +2,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type {
   AnsibleDocumentAst,
+  AnsibleDocumentKind,
+  AnsibleProjectConfig,
+  FormatterOptions,
   IMetadataFetcher,
   IWorkspaceFs,
   InferredRegisteredVariable,
@@ -20,10 +23,16 @@ import {
   NodeMetadataFetcher,
   WorkspaceVariableGraph,
   applyLintConfiguration,
+  applySafeAutoFixes,
   checkProjectIntegrity,
   createDefaultMetadataRegistry,
   discoverAnsibleProjectContext,
+  discoverProjectConfig,
+  filterDiagnosticsByNoqa,
+  formatAnsibleDocument,
+  formatAnsibleRange,
   inferRegisteredVariables,
+  isPathExcludedByConfig,
   lintAnsibleDocument,
 } from '@ansible-lens/core';
 import {
@@ -34,6 +43,7 @@ import {
   type CodeAction,
   type CompletionItem,
   type Diagnostic,
+  type FormattingOptions,
   type Hover,
   type Location,
   type LocationLink,
@@ -98,6 +108,15 @@ export interface LintConfiguration {
   readonly extraVars?: readonly string[];
 }
 
+/** Formatting and safe auto-fix settings (`ansibleLens.format.*`). */
+export interface FormatConfiguration {
+  readonly enabled?: boolean;
+  readonly keyOrder?: boolean;
+  readonly jinjaSpacing?: boolean;
+  readonly lineLength?: number;
+  readonly applySafeFixes?: boolean;
+}
+
 export interface MetadataConfiguration {
   readonly autoDownload?: boolean;
   readonly manifestUrl?: string;
@@ -108,6 +127,7 @@ export type DocsCtrlClickBehavior = 'renderedPreview' | 'openInBrowser' | 'disab
 export interface ServerSettings {
   readonly docsCtrlClickBehavior?: DocsCtrlClickBehavior;
   readonly lint?: LintConfiguration;
+  readonly format?: FormatConfiguration;
   readonly metadata?: MetadataConfiguration;
   readonly ansibleRootPaths?: readonly string[];
 }
@@ -130,6 +150,7 @@ export interface LanguageServiceOptions {
   readonly workspaceRoots?: readonly string[];
   readonly docsCtrlClickBehavior?: DocsCtrlClickBehavior;
   readonly lintConfig?: LintConfiguration;
+  readonly formatConfig?: FormatConfiguration;
   readonly metadataConfig?: MetadataConfiguration;
   readonly ansibleRootPaths?: readonly string[];
   readonly cacheDir?: string;
@@ -146,8 +167,8 @@ interface IndexedDocumentEntry {
  * Pure, testable Ansible Language Service engine backing the LSP connection.
  *
  * Manages document indexing, Smart Hybrid Activation, cross-file variable graph,
- * inventory host/group parsing, diagnostics, completions, hovers,
- * go-to-definition, find-references, and code actions.
+ * inventory host/group parsing, diagnostics, formatting, safe Fix-All, completions,
+ * hovers, go-to-definition, find-references, and code actions.
  */
 export class AnsibleLanguageService {
   private readonly registry: MetadataRegistry;
@@ -164,6 +185,12 @@ export class AnsibleLanguageService {
   private lintProfile: 'minimal' | 'basic' | 'moderate' | 'production' = 'moderate';
   private lintRuleOverrides: Readonly<Record<string, LintSeverity | 'off'>> = {};
   private lintExtraVars: readonly string[] = [];
+  private formatEnabled = true;
+  private formatKeyOrder = true;
+  private formatJinjaSpacing = true;
+  private formatLineLength = 160;
+  private formatApplySafeFixes = false;
+  private readonly projectConfigCache = new Map<string, AnsibleProjectConfig>();
   private autoDownloadEnabled = true;
   private manifestUrl: string = DEFAULT_MANIFEST_URL;
   private readonly cacheDir: string;
@@ -183,6 +210,9 @@ export class AnsibleLanguageService {
     this.fetcher = options?.fetcher ?? new NodeMetadataFetcher();
     if (options?.lintConfig) {
       this.setLintConfiguration(options.lintConfig);
+    }
+    if (options?.formatConfig) {
+      this.setFormatConfiguration(options.formatConfig);
     }
     if (options?.metadataConfig) {
       this.setMetadataConfiguration(options.metadataConfig);
@@ -215,12 +245,52 @@ export class AnsibleLanguageService {
     if (settings.lint) {
       this.setLintConfiguration(settings.lint);
     }
+    if (settings.format) {
+      this.setFormatConfiguration(settings.format);
+    }
     if (settings.metadata) {
       this.setMetadataConfiguration(settings.metadata);
     }
     if (settings.ansibleRootPaths) {
       this.setAnsibleRootPaths(settings.ansibleRootPaths);
     }
+  }
+
+  /**
+   * Updates formatting and safe auto-fix settings and invalidates the discovered
+   * `.ansible-lint` / `.yamllint` project configuration cache.
+   */
+  public setFormatConfiguration(config: FormatConfiguration): void {
+    if (typeof config.enabled === 'boolean') {
+      this.formatEnabled = config.enabled;
+    }
+    if (typeof config.keyOrder === 'boolean') {
+      this.formatKeyOrder = config.keyOrder;
+    }
+    if (typeof config.jinjaSpacing === 'boolean') {
+      this.formatJinjaSpacing = config.jinjaSpacing;
+    }
+    if (
+      typeof config.lineLength === 'number' &&
+      Number.isInteger(config.lineLength) &&
+      config.lineLength >= 0
+    ) {
+      this.formatLineLength = config.lineLength;
+    }
+    if (typeof config.applySafeFixes === 'boolean') {
+      this.formatApplySafeFixes = config.applySafeFixes;
+    }
+    this.projectConfigCache.clear();
+  }
+
+  public getFormatConfiguration(): Required<FormatConfiguration> {
+    return {
+      enabled: this.formatEnabled,
+      keyOrder: this.formatKeyOrder,
+      jinjaSpacing: this.formatJinjaSpacing,
+      lineLength: this.formatLineLength,
+      applySafeFixes: this.formatApplySafeFixes,
+    };
   }
 
   public setMetadataConfiguration(config: MetadataConfiguration): void {
@@ -257,6 +327,7 @@ export class AnsibleLanguageService {
       }
     }
     this.ansibleRootPaths = resolved;
+    this.projectConfigCache.clear();
   }
 
   public getAnsibleRootPaths(): readonly string[] {
@@ -419,6 +490,7 @@ export class AnsibleLanguageService {
     const fsPath = uriToFsPath(rootPathOrUri);
     if (!this.workspaceRoots.includes(fsPath)) {
       this.workspaceRoots.push(fsPath);
+      this.projectConfigCache.clear();
     }
   }
 
@@ -427,6 +499,7 @@ export class AnsibleLanguageService {
    * so cross-file variables, handlers, roles, and inventory completions work immediately.
    */
   public indexWorkspace(): void {
+    this.projectConfigCache.clear();
     const scanRoots = [...this.workspaceRoots];
     for (const extraRoot of this.ansibleRootPaths) {
       if (!scanRoots.includes(extraRoot)) {
@@ -444,7 +517,7 @@ export class AnsibleLanguageService {
           continue;
         }
         const uri = fsPathToUri(filePath);
-        if (this.documents.has(uri)) {
+        if (isProjectConfigFile(uri) || this.documents.has(uri)) {
           continue;
         }
         const content = this.fs.readFile(filePath);
@@ -471,6 +544,11 @@ export class AnsibleLanguageService {
 
   public updateDocument(uri: string, text: string): void {
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      this.projectConfigCache.clear();
+      this.documents.delete(canonicalUri);
+      return;
+    }
     const hasCfg = this.hasAnsibleCfgForUri(canonicalUri);
     const heuristic = evaluateAnsibleHeuristic(canonicalUri, text, hasCfg);
     if (!heuristic.isAnsible && this.externalVarsFileUris.has(canonicalUri)) {
@@ -492,6 +570,11 @@ export class AnsibleLanguageService {
    */
   public closeDocument(uri: string): void {
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      this.projectConfigCache.clear();
+      this.documents.delete(canonicalUri);
+      return;
+    }
     const fsPath = uriToFsPath(canonicalUri);
     const diskContent = this.fs.readFile(fsPath);
     if (diskContent === undefined) {
@@ -524,6 +607,11 @@ export class AnsibleLanguageService {
    */
   public reloadDocumentFromDisk(uri: string): void {
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      this.projectConfigCache.clear();
+      this.documents.delete(canonicalUri);
+      return;
+    }
     const fsPath = uriToFsPath(canonicalUri);
     const diskContent = this.fs.readFile(fsPath);
     if (diskContent === undefined) {
@@ -538,6 +626,9 @@ export class AnsibleLanguageService {
    */
   public removeDocument(uri: string): void {
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      this.projectConfigCache.clear();
+    }
     this.externalVarsFileUris.delete(canonicalUri);
     if (this.documents.delete(canonicalUri)) {
       this.indexReferencedVarsFiles();
@@ -546,14 +637,16 @@ export class AnsibleLanguageService {
   }
 
   /**
-   * Determines whether a document can supply variables, handlers, or inventory data to
-   * other open documents in the workspace (e.g. `defaults/`, `vars/`, `group_vars/`,
-   * `host_vars/`, `handlers/`, `inventory`, `site.yml`, `ansible.cfg`, tracked external
-   * `vars_files`, or playbooks/tasks referencing `vars_files:` / `include_vars`).
+   * Determines whether a document can supply variables, handlers, inventory data, or
+   * lint/format configuration to other open documents in the workspace (e.g. `defaults/`,
+   * `vars/`, `group_vars/`, `host_vars/`, `handlers/`, `inventory`, `site.yml`, `ansible.cfg`,
+   * `.ansible-lint*`, `.yamllint*`, tracked external `vars_files`, or playbooks/tasks
+   * referencing `vars_files:` / `include_vars`).
    */
   public isSharedProviderDocument(uri: string, text?: string): boolean {
     const canonicalUri = normalizeDocumentUri(uri);
     if (
+      isProjectConfigFile(canonicalUri) ||
       this.externalVarsFileUris.has(canonicalUri) ||
       this.referencedVarsFileUris.has(canonicalUri)
     ) {
@@ -602,7 +695,9 @@ export class AnsibleLanguageService {
 
   /**
    * Incrementally applies a debounced batch of watched-file changes without rescanning
-   * the entire workspace. Only falls back to `indexWorkspace()` if `ansible.cfg` changed.
+   * the entire workspace. Invalidates `projectConfigCache` when `.ansible-lint*`,
+   * `.yamllint*`, or `ansible.cfg` changes, and only falls back to `indexWorkspace()` if
+   * `ansible.cfg` changed.
    */
   public applyWatchedFileChanges(
     changes: ReadonlyArray<WatchedFileChange>,
@@ -628,15 +723,16 @@ export class AnsibleLanguageService {
       };
     }
 
-    const isAnsibleCfg = (canonicalUri: string): boolean =>
-      path.posix.basename(uriToFsPath(canonicalUri).replaceAll('\\', '/').toLowerCase()) ===
-      'ansible.cfg';
+    const hasAnsibleCfgChange = updatedUris.some(isAnsibleCfgUri);
+    const hasProjectConfigChange = updatedUris.some(isProjectConfigFile);
+    if (hasProjectConfigChange) {
+      this.projectConfigCache.clear();
+    }
 
-    const hasAnsibleCfgChange = updatedUris.some(isAnsibleCfg);
-
-    let affectsSharedProviders = hasAnsibleCfgChange;
+    let affectsSharedProviders = hasProjectConfigChange;
     for (const [canonicalUri, change] of deduped.entries()) {
-      if (isAnsibleCfg(canonicalUri)) {
+      if (isProjectConfigFile(canonicalUri)) {
+        this.documents.delete(canonicalUri);
         continue;
       }
 
@@ -732,17 +828,109 @@ export class AnsibleLanguageService {
     return false;
   }
 
-  private buildLintOptions(): LintOptions {
+  private getProjectConfigForUri(canonicalUri: string): AnsibleProjectConfig {
+    const fsPath = uriToFsPath(canonicalUri);
+    const dir = path.dirname(fsPath);
+    const workspaceRoot = this.findWorkspaceRootForUri(canonicalUri);
+    const cacheKey = `${dir}::${workspaceRoot ?? dir}`;
+    const cached = this.projectConfigCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const discovered = discoverProjectConfig(fsPath, workspaceRoot, this.fs);
+    this.projectConfigCache.set(cacheKey, discovered);
+    return discovered;
+  }
+
+  private buildLintOptions(canonicalUri?: string): LintOptions {
     const knownVariables = new Set<string>();
     for (const resolved of this.variableGraph.listVariables()) {
       knownVariables.add(resolved.name);
     }
+    const projectConfig =
+      canonicalUri !== undefined ? this.getProjectConfigForUri(canonicalUri) : undefined;
+    const yamllint = projectConfig?.yamllint;
+    const lineLength =
+      yamllint?.lineLengthDisabled === true
+        ? 0
+        : (yamllint?.lineLengthMax ?? this.formatLineLength);
+    const profile =
+      this.lintProfile !== 'moderate'
+        ? this.lintProfile
+        : (projectConfig?.ansibleLint?.profile ?? this.lintProfile);
     return {
       knownVariables,
       extraVars: this.lintExtraVars,
-      profile: this.lintProfile,
+      profile,
       ruleOverrides: this.lintRuleOverrides,
+      lineLength,
+      ...(projectConfig !== undefined ? { projectConfig } : {}),
     };
+  }
+
+  private buildFormatterOptions(
+    heuristicKind: AnsibleDocumentKind,
+    hasCfg: boolean,
+    projectConfig: AnsibleProjectConfig,
+    formattingOptions?: FormattingOptions,
+  ): FormatterOptions {
+    const indentSize =
+      projectConfig.yamllint?.indentSpaces === undefined &&
+      formattingOptions !== undefined &&
+      Number.isInteger(formattingOptions.tabSize) &&
+      formattingOptions.tabSize > 0
+        ? formattingOptions.tabSize
+        : undefined;
+    return {
+      enabled: this.formatEnabled,
+      keyOrder: this.formatKeyOrder,
+      jinjaSpacing: this.formatJinjaSpacing,
+      lineLength: this.formatLineLength,
+      hasWorkspaceAnsibleCfg: hasCfg,
+      forcedKind: heuristicKind,
+      projectConfig,
+      ...(indentSize !== undefined ? { indentSize } : {}),
+    };
+  }
+
+  private runLintWithFallback(
+    ast: AnsibleDocumentAst,
+    docText: string,
+    lintOptions: LintOptions,
+  ): readonly LintDiagnostic[] {
+    const coreDiags = lintAnsibleDocument(ast, this.registry, lintOptions);
+    if (coreDiags.length > 0) {
+      return coreDiags;
+    }
+    const rawFallback = fallbackLintDocument(ast, this.registry);
+    if (rawFallback.length === 0) {
+      return [];
+    }
+    const taskStartLineMap = docText.includes('#') ? buildTaskStartLineMap(ast) : undefined;
+    const noqaFiltered = filterDiagnosticsByNoqa(rawFallback, docText, taskStartLineMap);
+    return applyLintConfiguration(noqaFiltered, lintOptions);
+  }
+
+  private runIntegrityChecks(
+    canonicalUri: string,
+    ast: AnsibleDocumentAst,
+    docText: string,
+    lintOptions: LintOptions,
+  ): readonly LintDiagnostic[] {
+    const root = this.findWorkspaceRootForUri(canonicalUri);
+    if (!root) {
+      return [];
+    }
+    const rawIntegrityDiags = checkProjectIntegrity(ast, root, this.fs);
+    if (rawIntegrityDiags.length === 0) {
+      return [];
+    }
+    const taskStartLineMap = docText.includes('#') ? buildTaskStartLineMap(ast) : undefined;
+    const noqaFiltered =
+      taskStartLineMap !== undefined
+        ? filterDiagnosticsByNoqa(rawIntegrityDiags, docText, taskStartLineMap)
+        : rawIntegrityDiags;
+    return applyLintConfiguration(noqaFiltered, lintOptions);
   }
 
   public getDiagnostics(uri: string, text?: string): Diagnostic[] {
@@ -750,8 +938,15 @@ export class AnsibleLanguageService {
       return [];
     }
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      return [];
+    }
     const docText = text ?? this.documents.get(canonicalUri)?.text;
     if (docText === undefined) {
+      return [];
+    }
+    const projectConfig = this.getProjectConfigForUri(canonicalUri);
+    if (isPathExcludedByConfig(canonicalUri, projectConfig)) {
       return [];
     }
     const hasCfg = this.hasAnsibleCfgForUri(canonicalUri);
@@ -761,16 +956,123 @@ export class AnsibleLanguageService {
     }
 
     const ast = parseDocumentWithFallback(canonicalUri, docText, heuristic.kind, this.registry);
-    const lintOptions = this.buildLintOptions();
-    const coreDiags = lintAnsibleDocument(ast, this.registry, lintOptions);
-    const lintDiags = coreDiags.length > 0 ? coreDiags : fallbackLintDocument(ast, this.registry);
-
-    const root = this.findWorkspaceRootForUri(canonicalUri);
-    const rawIntegrityDiags = root ? checkProjectIntegrity(ast, root, this.fs) : [];
-    const integrityDiags = applyLintConfiguration(rawIntegrityDiags, lintOptions);
+    const lintOptions = this.buildLintOptions(canonicalUri);
+    const lintDiags = this.runLintWithFallback(ast, docText, lintOptions);
+    const integrityDiags = this.runIntegrityChecks(canonicalUri, ast, docText, lintOptions);
 
     const combined = deduplicateDiagnostics([...lintDiags, ...integrityDiags]);
     return combined.map((d) => toLspDiagnostic(d));
+  }
+
+  /**
+   * Formats a full Ansible YAML document using the CST formatter (or safe auto-fixes + CST
+   * formatting when `format.applySafeFixes` is enabled), honoring `.yamllint` / `.ansible-lint`
+   * overrides and Smart Hybrid Activation guards.
+   */
+  public formatDocument(
+    uri: string,
+    text?: string,
+    formattingOptions?: FormattingOptions,
+  ): TextEdit[] {
+    if (!this.formatEnabled) {
+      return [];
+    }
+    const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      return [];
+    }
+    const docText = text ?? this.documents.get(canonicalUri)?.text;
+    if (docText === undefined) {
+      return [];
+    }
+    const projectConfig = this.getProjectConfigForUri(canonicalUri);
+    if (isPathExcludedByConfig(canonicalUri, projectConfig)) {
+      return [];
+    }
+    const hasCfg = this.hasAnsibleCfgForUri(canonicalUri);
+    const heuristic = evaluateAnsibleHeuristic(canonicalUri, docText, hasCfg);
+    if (!heuristic.isAnsible || heuristic.kind === 'template') {
+      return [];
+    }
+
+    const formatterOptions = this.buildFormatterOptions(
+      heuristic.kind,
+      hasCfg,
+      projectConfig,
+      formattingOptions,
+    );
+    if (this.formatApplySafeFixes) {
+      const lintOptions = this.buildLintOptions(canonicalUri);
+      const fixResult = applySafeAutoFixes(canonicalUri, docText, this.registry, {
+        formatterOptions,
+        lintOptions,
+        includeFormatting: true,
+      });
+      if (!fixResult.changed) {
+        return [];
+      }
+      return fixResult.edits.map((edit) => ({
+        range: toLspRange(edit.range),
+        newText: edit.newText,
+      }));
+    }
+
+    const fmtResult = formatAnsibleDocument(canonicalUri, docText, formatterOptions);
+    if (!fmtResult.changed) {
+      return [];
+    }
+    return fmtResult.edits.map((edit) => ({
+      range: toLspRange(edit.range),
+      newText: edit.newText,
+    }));
+  }
+
+  /**
+   * Formats only the selected LSP `range` inside an Ansible YAML document without running
+   * full-file semantic auto-fixes outside the selection.
+   */
+  public formatRange(
+    uri: string,
+    range: Range,
+    text?: string,
+    formattingOptions?: FormattingOptions,
+  ): TextEdit[] {
+    if (!this.formatEnabled) {
+      return [];
+    }
+    const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      return [];
+    }
+    const docText = text ?? this.documents.get(canonicalUri)?.text;
+    if (docText === undefined) {
+      return [];
+    }
+    const projectConfig = this.getProjectConfigForUri(canonicalUri);
+    if (isPathExcludedByConfig(canonicalUri, projectConfig)) {
+      return [];
+    }
+    const hasCfg = this.hasAnsibleCfgForUri(canonicalUri);
+    const heuristic = evaluateAnsibleHeuristic(canonicalUri, docText, hasCfg);
+    if (!heuristic.isAnsible || heuristic.kind === 'template') {
+      return [];
+    }
+
+    const formatterOptions = this.buildFormatterOptions(
+      heuristic.kind,
+      hasCfg,
+      projectConfig,
+      formattingOptions,
+    );
+    const sourceRange = toCoreSourceRange(docText, range);
+    const fmtResult = formatAnsibleRange(canonicalUri, docText, sourceRange, formatterOptions);
+    if (!fmtResult.changed) {
+      return [];
+    }
+    return fmtResult.edits.map((edit) => ({
+      range: toLspRange(edit.range),
+      newText: edit.newText,
+    }));
   }
 
   public getCompletions(uri: string, position: Position, text?: string): CompletionItem[] {
@@ -1301,13 +1603,25 @@ export class AnsibleLanguageService {
     return locations;
   }
 
-  public getCodeActions(uri: string, range: Range, text?: string): CodeAction[] {
+  public getCodeActions(
+    uri: string,
+    range: Range,
+    text?: string,
+    onlyKinds?: readonly string[],
+  ): CodeAction[] {
     if (!this.lintEnabled) {
       return [];
     }
     const canonicalUri = normalizeDocumentUri(uri);
+    if (isProjectConfigFile(canonicalUri)) {
+      return [];
+    }
     const docText = text ?? this.documents.get(canonicalUri)?.text;
     if (docText === undefined) {
+      return [];
+    }
+    const projectConfig = this.getProjectConfigForUri(canonicalUri);
+    if (isPathExcludedByConfig(canonicalUri, projectConfig)) {
       return [];
     }
     const hasCfg = this.hasAnsibleCfgForUri(canonicalUri);
@@ -1316,47 +1630,101 @@ export class AnsibleLanguageService {
       return [];
     }
 
-    const ast = parseDocumentWithFallback(canonicalUri, docText, heuristic.kind, this.registry);
-    const lintOptions = this.buildLintOptions();
-    const coreDiags = lintAnsibleDocument(ast, this.registry, lintOptions);
-    const lintDiags = coreDiags.length > 0 ? coreDiags : fallbackLintDocument(ast, this.registry);
+    const wantsAll = onlyKinds === undefined || onlyKinds.length === 0;
+    const wantsQuickFix =
+      wantsAll || onlyKinds.some((k) => k === 'quickfix' || k.startsWith('quickfix.'));
+    const wantsFixAll =
+      wantsAll ||
+      onlyKinds.some(
+        (k) =>
+          k === 'source' ||
+          k === 'source.fixAll' ||
+          k === 'source.fixAll.ansibleLens' ||
+          k.startsWith('source.fixAll.ansibleLens.'),
+      );
+    const wantsFqcnAll =
+      wantsAll ||
+      onlyKinds.some(
+        (k) =>
+          k === 'source' ||
+          k === 'source.fixAll' ||
+          k === 'source.fixAll.ansible-lens' ||
+          k === 'source.fixAll.ansible-lens.fqcn' ||
+          k.startsWith('source.fixAll.ansible-lens.fqcn.'),
+      );
 
+    if (!wantsQuickFix && !wantsFixAll && !wantsFqcnAll) {
+      return [];
+    }
+
+    const lintOptions = this.buildLintOptions(canonicalUri);
     const actions: CodeAction[] = [];
     const fqcnEdits: TextEdit[] = [];
 
-    for (const diag of lintDiags) {
-      if (diag.ruleId === 'fqcn') {
-        for (const fix of diag.quickFixes) {
-          for (const edit of fix.edits) {
-            fqcnEdits.push({
-              range: toLspRange(edit.range),
-              newText: edit.newText,
+    if (wantsQuickFix || wantsFqcnAll) {
+      const ast = parseDocumentWithFallback(canonicalUri, docText, heuristic.kind, this.registry);
+      const lintDiags = this.runLintWithFallback(ast, docText, lintOptions);
+      const integrityDiags = this.runIntegrityChecks(canonicalUri, ast, docText, lintOptions);
+      const allDiags = deduplicateDiagnostics([...lintDiags, ...integrityDiags]);
+
+      for (const diag of allDiags) {
+        if (wantsFqcnAll && diag.ruleId === 'fqcn') {
+          for (const fix of diag.quickFixes) {
+            for (const edit of fix.edits) {
+              fqcnEdits.push({
+                range: toLspRange(edit.range),
+                newText: edit.newText,
+              });
+            }
+          }
+        }
+
+        if (wantsQuickFix && rangesOverlap(toLspRange(diag.range), range)) {
+          for (const fix of diag.quickFixes) {
+            actions.push({
+              title: fix.title,
+              kind: CodeActionKind.QuickFix,
+              diagnostics: [toLspDiagnostic(diag)],
+              isPreferred: fix.isPreferred ?? false,
+              edit: {
+                changes: {
+                  [uri]: fix.edits.map((e) => ({
+                    range: toLspRange(e.range),
+                    newText: e.newText,
+                  })),
+                },
+              },
             });
           }
         }
       }
+    }
 
-      if (rangesOverlap(toLspRange(diag.range), range)) {
-        for (const fix of diag.quickFixes) {
-          actions.push({
-            title: fix.title,
-            kind: CodeActionKind.QuickFix,
-            diagnostics: [toLspDiagnostic(diag)],
-            isPreferred: fix.isPreferred ?? false,
-            edit: {
-              changes: {
-                [uri]: fix.edits.map((e) => ({
-                  range: toLspRange(e.range),
-                  newText: e.newText,
-                })),
-              },
+    if (wantsFixAll && heuristic.kind !== 'template') {
+      const formatterOptions = this.buildFormatterOptions(heuristic.kind, hasCfg, projectConfig);
+      const fixResult = applySafeAutoFixes(canonicalUri, docText, this.registry, {
+        formatterOptions,
+        lintOptions,
+        includeFormatting: true,
+      });
+      if (fixResult.changed && fixResult.edits.length > 0) {
+        actions.push({
+          title: 'Ansible Lens: Fix All Safe Issues & Format',
+          kind: 'source.fixAll.ansibleLens',
+          isPreferred: true,
+          edit: {
+            changes: {
+              [uri]: fixResult.edits.map((edit) => ({
+                range: toLspRange(edit.range),
+                newText: edit.newText,
+              })),
             },
-          });
-        }
+          },
+        });
       }
     }
 
-    if (fqcnEdits.length > 0) {
+    if (wantsFqcnAll && fqcnEdits.length > 0) {
       actions.push({
         title: 'Convert File to FQCN',
         kind: 'source.fixAll.ansible-lens.fqcn',
@@ -2637,4 +3005,67 @@ function extractDottedTokenAtPosition(line: string, character: number): string |
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isAnsibleCfgUri(uriOrPath: string): boolean {
+  return (
+    path.posix.basename(uriToFsPath(uriOrPath).replaceAll('\\', '/').toLowerCase()) ===
+    'ansible.cfg'
+  );
+}
+
+function isProjectConfigFile(uriOrPath: string): boolean {
+  const norm = uriToFsPath(uriOrPath).replaceAll('\\', '/').toLowerCase();
+  const base = path.posix.basename(norm);
+  if (
+    base === 'ansible.cfg' ||
+    base === '.ansible-lint' ||
+    base === '.ansible-lint.yml' ||
+    base === '.ansible-lint.yaml' ||
+    base === '.yamllint' ||
+    base === '.yamllint.yml' ||
+    base === '.yamllint.yaml'
+  ) {
+    return true;
+  }
+  return norm.endsWith('/.config/ansible-lint.yml') || norm.endsWith('/.config/ansible-lint.yaml');
+}
+
+function buildTaskStartLineMap(ast: AnsibleDocumentAst): ReadonlyMap<number, number> | undefined {
+  const tasks = collectAllTasks(ast);
+  if (tasks.length === 0) {
+    return undefined;
+  }
+  const map = new Map<number, number>();
+  for (const task of tasks) {
+    const startLine = task.range.start.line;
+    const endLine = task.range.end.line;
+    for (let line = startLine; line <= endLine; line++) {
+      map.set(line, startLine);
+    }
+  }
+  return map;
+}
+
+function toCoreSourceRange(text: string, range: Range): SourceRange {
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10 /* \n */) {
+      lineStarts.push(i + 1);
+    }
+  }
+  const toPos = (pos: Position): SourcePosition => {
+    const line = Math.max(0, pos.line);
+    const column = Math.max(0, pos.character);
+    const lineStart = lineStarts[line] ?? text.length;
+    return {
+      line,
+      column,
+      offset: Math.min(text.length, lineStart + column),
+    };
+  };
+  return {
+    start: toPos(range.start),
+    end: toPos(range.end),
+  };
 }

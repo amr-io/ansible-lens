@@ -114,6 +114,18 @@ function hasOpaqueTag(tokens: readonly CST.SourceToken[] | undefined): boolean {
   return false;
 }
 
+function hasAnyYamlTag(tokens: readonly CST.SourceToken[] | undefined): boolean {
+  if (tokens === undefined) {
+    return false;
+  }
+  for (const tok of tokens) {
+    if (tok.type === 'tag') {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasMapValueIndicator(sep: readonly CST.SourceToken[] | undefined): boolean {
   if (sep === undefined) {
     return false;
@@ -706,13 +718,14 @@ function formatFlowScalarValue(
   isOpaque: boolean,
   commentIndent: number,
   ctx: FormatContext,
+  hasExplicitTag = false,
 ): void {
   const line =
     ctx.hasLineProtections || ctx.hasNoqa ? getOriginalLine(scalar, ctx.index) : undefined;
 
   if (!isOpaque && isValuePosition && !isLineProtected(line, ctx)) {
-    // 1. yaml[truthy] on plain scalar values ONLY
-    if (scalar.type === 'scalar' && ctx.effective.truthy !== false) {
+    // 1. yaml[truthy] on untagged plain scalar values ONLY
+    if (!hasExplicitTag && scalar.type === 'scalar' && ctx.effective.truthy !== false) {
       const src = scalar.source;
       const toTrue = TRUTHY_TO_TRUE.has(src);
       const toFalse = !toTrue && TRUTHY_TO_FALSE.has(src);
@@ -747,6 +760,56 @@ function formatFlowScalarValue(
   } else if (isOpaque && scalar.end !== undefined) {
     ctx.opaqueContainers.add(scalar.end);
   }
+}
+
+function isBlockScalarOutsideRange(
+  val: CST.BlockScalar,
+  headerLine: number | undefined,
+  ctx: FormatContext,
+): boolean {
+  if (ctx.range === undefined || headerLine === undefined) {
+    return false;
+  }
+  if (headerLine < ctx.range.start.line || headerLine > ctx.range.end.line) {
+    return true;
+  }
+  const source = val.source;
+  const endsWithNl = source.endsWith('\n');
+  const trimmed = endsWithNl ? source.slice(0, -1) : source;
+  const contentLineCount = trimmed.length === 0 ? 0 : trimmed.split('\n').length;
+  const bodyEndLine = headerLine + contentLineCount;
+  return bodyEndLine > ctx.range.end.line;
+}
+
+function containsBlockScalarOutsideRange(
+  tok: CST.Token | null | undefined,
+  ctx: FormatContext,
+): boolean {
+  if (ctx.range === undefined || tok === null || tok === undefined) {
+    return false;
+  }
+  const stack: CST.Token[] = [tok];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (cur === undefined) {
+      continue;
+    }
+    if (cur.type === 'block-scalar') {
+      const headerLine = getOriginalLine(cur.props[0] ?? cur, ctx.index);
+      if (isBlockScalarOutsideRange(cur, headerLine, ctx)) {
+        return true;
+      }
+      continue;
+    }
+    if (cur.type === 'block-map' || cur.type === 'block-seq') {
+      for (const item of cur.items) {
+        if (item.value !== undefined) {
+          stack.push(item.value);
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function shiftBlockScalarLines(
@@ -1119,7 +1182,11 @@ function formatFlowCollection(
             item.value.type === 'double-quoted-scalar' ||
             item.value.type === 'alias'
           ) {
-            formatFlowScalarValue(item.value, true, itemOpaque, targetIndent, ctx);
+            const valTagged =
+              item.key !== undefined && item.key !== null
+                ? hasAnyYamlTag(item.sep)
+                : hasAnyYamlTag(item.start);
+            formatFlowScalarValue(item.value, true, itemOpaque, targetIndent, ctx, valTagged);
           }
         }
       }
@@ -1220,7 +1287,11 @@ function formatFlowCollection(
         item.value.type === 'double-quoted-scalar' ||
         item.value.type === 'alias'
       ) {
-        formatFlowScalarValue(item.value, true, itemOpaque, childIndent, ctx);
+        const valTagged =
+          item.key !== undefined && item.key !== null
+            ? hasAnyYamlTag(item.sep)
+            : hasAnyYamlTag(item.start);
+        formatFlowScalarValue(item.value, true, itemOpaque, childIndent, ctx, valTagged);
       }
     }
   }
@@ -1365,10 +1436,23 @@ function formatCollectionItemSep(
   // 2. Format after the first newline (own-line comments & trailing indent before nested child)
   if (afterFirstNl.length > 0) {
     const hasChildOnNextLine = item.value !== undefined;
+    let effectiveChildIndent = childIndent;
+    if (
+      ctx.range !== undefined &&
+      item.value !== undefined &&
+      ((item.value.type === 'block-map' &&
+        item.value.indent !== childIndent &&
+        containsBlockScalarOutsideRange(item.value, ctx)) ||
+        (item.value.type === 'block-seq' &&
+          item.value.indent !== childIndent &&
+          containsBlockScalarOutsideRange(item.value.items[0]?.value, ctx)))
+    ) {
+      effectiveChildIndent = item.value.indent;
+    }
     formatCommentLinesInArray(
       afterFirstNl,
-      childIndent,
-      hasChildOnNextLine ? childIndent : undefined,
+      effectiveChildIndent,
+      hasChildOnNextLine ? effectiveChildIndent : undefined,
       ctx,
       colonLine !== undefined ? colonLine + 1 : undefined,
     );
@@ -1385,6 +1469,13 @@ function formatBlockMap(
   ctx: FormatContext,
 ): void {
   const oldMapIndent = mapNode.indent;
+  if (
+    ctx.range !== undefined &&
+    targetIndent !== oldMapIndent &&
+    containsBlockScalarOutsideRange(mapNode, ctx)
+  ) {
+    targetIndent = oldMapIndent;
+  }
 
   for (let i = 0; i < mapNode.items.length; i++) {
     const item = mapNode.items[i]!;
@@ -1561,7 +1652,8 @@ function formatBlockMap(
         const headerLine = ctx.hasLineProtections
           ? getOriginalLine(val.props[0] ?? val, ctx.index)
           : undefined;
-        if (!valOpaque && !isLineProtected(headerLine, ctx)) {
+        const blockOutsideRange = isBlockScalarOutsideRange(val, headerLine, ctx);
+        if (!valOpaque && !isLineProtected(headerLine, ctx) && !blockOutsideRange) {
           formatCommentLinesInArray(
             val.props as CST.SourceToken[],
             childIndent,
@@ -1574,7 +1666,7 @@ function formatBlockMap(
         } else {
           ctx.opaqueContainers.add(val.props);
           const delta = targetIndent - oldMapIndent;
-          if (valOpaque && hasOpaqueTag(item.sep)) {
+          if (!blockOutsideRange && valOpaque && hasOpaqueTag(item.sep)) {
             shiftBlockScalarLines(val, delta, targetIndent, true);
           }
         }
@@ -1584,7 +1676,8 @@ function formatBlockMap(
         val.type === 'double-quoted-scalar' ||
         val.type === 'alias'
       ) {
-        formatFlowScalarValue(val, true, valOpaque, targetIndent, ctx);
+        const valTagged = hasAnyYamlTag(item.sep) || hasAnyYamlTag(item.start);
+        formatFlowScalarValue(val, true, valOpaque, targetIndent, ctx, valTagged);
       }
     }
   }
@@ -1633,10 +1726,16 @@ function formatBlockSequence(
       dashLine !== undefined &&
       ctx.suppressions.isNodeIgnoredAtLine(dashLine);
     const itemOpaque = isOpaque || nodeIgnored || hasOpaqueTag(seqItem.start);
+    const seqTargetIndent =
+      ctx.range !== undefined &&
+      targetIndent !== oldSeqIndent &&
+      containsBlockScalarOutsideRange(seqItem.value, ctx)
+        ? oldSeqIndent
+        : targetIndent;
 
-    // `yaml[hyphens]` requires a single space after `-`, so nested BlockMap keys align at `targetIndent + 2`.
-    const nestedMapIndent = targetIndent + 2;
-    const nestedValueIndent = targetIndent + Math.max(2, ctx.indentSize);
+    // `yaml[hyphens]` requires a single space after `-`, so nested BlockMap keys align at `seqTargetIndent + 2`.
+    const nestedMapIndent = seqTargetIndent + 2;
+    const nestedValueIndent = seqTargetIndent + Math.max(2, ctx.indentSize);
 
     let firstOnDashLine = true;
 
@@ -1649,7 +1748,7 @@ function formatBlockSequence(
             rebuilt.push(...g.tokens);
           } else {
             const sub = [...g.tokens];
-            formatCommentLinesInArray(sub, targetIndent, undefined, ctx, g.origLine);
+            formatCommentLinesInArray(sub, seqTargetIndent, undefined, ctx, g.origLine);
             rebuilt.push(...sub);
           }
         }
@@ -1673,9 +1772,9 @@ function formatBlockSequence(
       if (simpleDashStart) {
         firstOnDashLine = true;
         const dashIndentOwnedByParent = i === 0 && isFirstItemInline;
-        const needIndent = !dashIndentOwnedByParent && targetIndent > 0;
+        const needIndent = !dashIndentOwnedByParent && seqTargetIndent > 0;
         const needAfterSpace = seqItem.value !== undefined;
-        const targetSpace = needIndent ? getSpaces(targetIndent) : undefined;
+        const targetSpace = needIndent ? getSpaces(seqTargetIndent) : undefined;
         const expectedLen = (needIndent ? 1 : 0) + 1 + (needAfterSpace ? 1 : 0);
         if (!(
           seqItem.start.length === expectedLen &&
@@ -1711,7 +1810,7 @@ function formatBlockSequence(
           const beforeFallback = getOriginalLine(beforeDashLine[0]!, ctx.index);
           formatCommentLinesInArray(
             beforeDashLine,
-            targetIndent,
+            seqTargetIndent,
             undefined,
             ctx,
             beforeFallback,
@@ -1735,8 +1834,8 @@ function formatBlockSequence(
           rebuiltDashLine = [...origDashPrefix, dashTok, ...dashLineAfterDash];
         } else {
           rebuiltDashLine = [];
-          if (!dashIndentOwnedByParent && targetIndent > 0) {
-            rebuiltDashLine.push(makeSyntheticToken('space', getSpaces(targetIndent)));
+          if (!dashIndentOwnedByParent && seqTargetIndent > 0) {
+            rebuiltDashLine.push(makeSyntheticToken('space', getSpaces(seqTargetIndent)));
           }
           rebuiltDashLine.push(dashTok);
 
@@ -1799,7 +1898,8 @@ function formatBlockSequence(
         formatFlowCollection(val, nestedValueIndent, true, itemOpaque, ctx);
       } else if (val.type === 'block-scalar') {
         const headerLine = getOriginalLine(val.props[0] ?? val, ctx.index);
-        if (!itemOpaque && !isLineProtected(headerLine, ctx)) {
+        const blockOutsideRange = isBlockScalarOutsideRange(val, headerLine, ctx);
+        if (!itemOpaque && !isLineProtected(headerLine, ctx) && !blockOutsideRange) {
           formatCommentLinesInArray(
             val.props as CST.SourceToken[],
             nestedValueIndent,
@@ -1807,12 +1907,12 @@ function formatBlockSequence(
             ctx,
             headerLine,
           );
-          const delta = targetIndent - oldSeqIndent;
-          shiftBlockScalarLines(val, delta, targetIndent, false);
+          const delta = seqTargetIndent - oldSeqIndent;
+          shiftBlockScalarLines(val, delta, seqTargetIndent, false);
         } else {
           ctx.opaqueContainers.add(val.props);
-          if (itemOpaque && hasOpaqueTag(seqItem.start)) {
-            shiftBlockScalarLines(val, targetIndent - oldSeqIndent, targetIndent, true);
+          if (!blockOutsideRange && itemOpaque && hasOpaqueTag(seqItem.start)) {
+            shiftBlockScalarLines(val, seqTargetIndent - oldSeqIndent, seqTargetIndent, true);
           }
         }
       } else if (
@@ -1821,7 +1921,14 @@ function formatBlockSequence(
         val.type === 'double-quoted-scalar' ||
         val.type === 'alias'
       ) {
-        formatFlowScalarValue(val, true, itemOpaque, nestedValueIndent, ctx);
+        formatFlowScalarValue(
+          val,
+          true,
+          itemOpaque,
+          nestedValueIndent,
+          ctx,
+          hasAnyYamlTag(seqItem.start),
+        );
       }
     }
   }
@@ -2311,7 +2418,7 @@ function formatStreamLevel(
           tok.value.type === 'double-quoted-scalar' ||
           tok.value.type === 'alias'
         ) {
-          formatFlowScalarValue(tok.value, true, valOpaque, 0, ctx);
+          formatFlowScalarValue(tok.value, true, valOpaque, 0, ctx, hasAnyYamlTag(tok.start));
         } else if (tok.value.type === 'block-scalar') {
           ctx.opaqueContainers.add(tok.value.props);
         }

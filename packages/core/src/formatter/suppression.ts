@@ -6,6 +6,10 @@
  * (e.g., `# fmt: skip # noqa: fqcn`) are all honored without interference.
  */
 
+import type { CST } from 'yaml';
+import type { LintDiagnostic } from '../contracts/types.js';
+import { parseYamlCstReadOnly } from '../parser/cstCache.js';
+
 /** A 0-indexed comment line and its raw text extracted from the YAML CST. */
 export interface CommentSpan {
   readonly line: number;
@@ -40,11 +44,25 @@ const LEGACY_RULE_ALIASES: Readonly<Record<string, readonly string[]>> = {
   'yaml[truthy]': ['yaml-truthy'],
   'name-missing': ['name[missing]'],
   'name[missing]': ['name-missing'],
+  'duplicate-keys': ['yaml[key-duplicates]'],
+  'yaml[key-duplicates]': ['duplicate-keys'],
+  fqcn: ['fqcn[action-core]', 'fqcn[action]'],
+  'fqcn[action-core]': ['fqcn'],
+  'fqcn[action]': ['fqcn'],
+  'key-order': ['key-order[task]', 'key-order[play]'],
+  'key-order[task]': ['key-order'],
+  'key-order[play]': ['key-order'],
+  'no-free-form': ['no-free-form[raw]'],
+  'no-free-form[raw]': ['no-free-form'],
 };
 
 const PARENT_HYPHEN_CHILDREN: Readonly<Record<string, readonly string[]>> = {
   yaml: ['yaml-truthy'],
   name: ['name-missing'],
+  fqcn: ['fqcn'],
+  'var-naming': ['var-naming[no-role-prefix]'],
+  jinja: ['jinja[spacing]'],
+  'key-order': ['key-order'],
 };
 
 function splitTextLines(text: string): readonly string[] {
@@ -411,4 +429,209 @@ export function scanFormattingSuppressions(
       return false;
     },
   };
+}
+
+/**
+ * Shared rule-spec matcher supporting exact IDs, parent rules (`yaml`, `fqcn`, `name`,
+ * `jinja`, `key-order`, `var-naming`), legacy hyphenated aliases, and wildcard `*`.
+ */
+export function doesRuleSpecMatch(spec: string, ruleId: string): boolean {
+  return doesNoqaSpecMatchRule(spec, ruleId);
+}
+
+const NO_SUPPRESSIONS: FormattingSuppressionInfo = {
+  isLineFmtSuppressed: () => false,
+  isNodeIgnoredAtLine: () => false,
+  isRuleNoqaSuppressed: () => false,
+};
+
+function scanLineFallbackComments(text: string): CommentSpan[] {
+  const lines = splitTextLines(text);
+  const out: CommentSpan[] = [];
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const lineText = lines[lineIdx] ?? '';
+    if (!lineText.includes('#')) {
+      continue;
+    }
+    let inSingle = false;
+    let inDouble = false;
+    for (let i = 0; i < lineText.length; i++) {
+      const ch = lineText[i] ?? '';
+      if (inSingle) {
+        if (ch === "'") {
+          if (lineText[i + 1] === "'") {
+            i += 1;
+          } else {
+            inSingle = false;
+          }
+        }
+        continue;
+      }
+      if (inDouble) {
+        if (ch === '\\') {
+          i += 1;
+          continue;
+        }
+        if (ch === '"') {
+          inDouble = false;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+      } else if (ch === '"') {
+        inDouble = true;
+      } else if (ch === '#') {
+        const prev = i > 0 ? (lineText[i - 1] ?? '') : '';
+        if (i === 0 || prev === ' ' || prev === '\t') {
+          out.push({ line: lineIdx, text: lineText.slice(i) });
+          break;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Extracts all true YAML `# ...` comment spans from `text` via `parseYamlCstReadOnly`
+ * (ignoring `#` inside YAML string literals and block scalars), falling back to a
+ * linear quote-aware scanner on syntax-broken YAML or non-YAML template text.
+ */
+export function extractCommentSpansFromText(text: string): readonly CommentSpan[] {
+  if (!text.includes('#')) {
+    return [];
+  }
+
+  const bundle = parseYamlCstReadOnly(text);
+  const spans: CommentSpan[] = [];
+  const seenKeys = new Set<string>();
+
+  const recordComment = (tok: CST.SourceToken): void => {
+    const line = bundle.offsetIndex.positionAt(tok.offset).line;
+    const key = `${line}:${tok.offset}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.add(key);
+      spans.push({ line, text: tok.source });
+    }
+  };
+
+  const stack: CST.Token[] = [...bundle.cstTokens];
+  while (stack.length > 0) {
+    const tok = stack.pop();
+    if (tok === undefined) {
+      continue;
+    }
+    if (tok.type === 'comment') {
+      recordComment(tok);
+      continue;
+    }
+    if (tok.type === 'document') {
+      for (const s of tok.start) {
+        stack.push(s);
+      }
+      if (tok.value !== undefined) {
+        stack.push(tok.value);
+      }
+      if (tok.end !== undefined) {
+        for (const e of tok.end) {
+          stack.push(e);
+        }
+      }
+      continue;
+    }
+    if (tok.type === 'block-map' || tok.type === 'block-seq' || tok.type === 'flow-collection') {
+      if (tok.type === 'flow-collection') {
+        stack.push(tok.start);
+        for (const e of tok.end) {
+          stack.push(e);
+        }
+      }
+      for (const item of tok.items) {
+        for (const s of item.start) {
+          stack.push(s);
+        }
+        if (item.key !== undefined && item.key !== null) {
+          stack.push(item.key);
+        }
+        if (item.sep !== undefined) {
+          for (const s of item.sep) {
+            stack.push(s);
+          }
+        }
+        if (item.value !== undefined) {
+          stack.push(item.value);
+        }
+      }
+      continue;
+    }
+    if (tok.type === 'block-scalar') {
+      for (const p of tok.props) {
+        stack.push(p);
+      }
+      continue;
+    }
+    if ('end' in tok && Array.isArray(tok.end)) {
+      for (const e of tok.end) {
+        stack.push(e);
+      }
+    }
+  }
+
+  if (bundle.hasDocErrors || bundle.streamErrors.length > 0 || bundle.cstTokens.length === 0) {
+    const linesWithCstComments = new Set(spans.map((s) => s.line));
+    for (const fallbackSpan of scanLineFallbackComments(text)) {
+      if (!linesWithCstComments.has(fallbackSpan.line)) {
+        spans.push(fallbackSpan);
+      }
+    }
+  }
+
+  spans.sort((a, b) => a.line - b.line);
+  return spans;
+}
+
+/**
+ * Convenience helper that extracts YAML comment spans from `text` and returns a queryable
+ * `FormattingSuppressionInfo` lookup (fast-paths when `#` is absent).
+ */
+export function scanNoqaSuppressions(text: string): FormattingSuppressionInfo {
+  if (!text.includes('#')) {
+    return NO_SUPPRESSIONS;
+  }
+  const commentSpans = extractCommentSpansFromText(text);
+  if (commentSpans.length === 0) {
+    return NO_SUPPRESSIONS;
+  }
+  return scanFormattingSuppressions(text, commentSpans);
+}
+
+/**
+ * Filters `diagnostics` according to inline and own-line-above `# noqa` pragmas in `text`.
+ * Optionally honors task-header line `# noqa` pragmas via `taskStartLineByRangeLine`.
+ */
+const HAS_NOQA_RE = /noqa/i;
+
+export function filterDiagnosticsByNoqa(
+  diagnostics: readonly LintDiagnostic[],
+  text: string,
+  taskStartLineByRangeLine?: ReadonlyMap<number, number>,
+): readonly LintDiagnostic[] {
+  if (diagnostics.length === 0 || !text.includes('#') || !HAS_NOQA_RE.test(text)) {
+    return diagnostics;
+  }
+  const suppressions = scanNoqaSuppressions(text);
+  return diagnostics.filter((diag) => {
+    const diagLine = diag.range.start.line;
+    if (suppressions.isRuleNoqaSuppressed(diagLine, diag.ruleId)) {
+      return false;
+    }
+    const taskLine = taskStartLineByRangeLine?.get(diagLine);
+    if (taskLine !== undefined && taskLine !== diagLine) {
+      if (suppressions.isRuleNoqaSuppressed(taskLine, diag.ruleId)) {
+        return false;
+      }
+    }
+    return true;
+  });
 }

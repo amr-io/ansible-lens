@@ -6,11 +6,11 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/amr-io/ansible-lens/badge)](https://scorecard.dev/viewer/?uri=github.com/amr-io/ansible-lens)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**Fast Ansible language server, IntelliSense, and <20ms linter for YAML & Jinja2 — no Python, WSL, or Docker required.**
+**Fast Ansible language server, IntelliSense, <20ms linter, and CST formatter for YAML & Jinja2 — no Python, WSL, or Docker required.**
 
 ## Why Ansible Lens?
 
-**Ansible Lens** is a pure TypeScript Ansible Language Server & linter for **VS Code, Cursor, Windsurf, and VSCodium**, powered by static collection metadata packs. It runs natively on **Windows, macOS, and Linux** with no Python, WSL, or Docker required.
+**Ansible Lens** is a pure TypeScript Ansible Language Server, linter, and formatter for **VS Code, Cursor, Windsurf, and VSCodium**, powered by static collection metadata packs. It runs natively on **Windows, macOS, and Linux** with no Python, WSL, or Docker required.
 
 ## See It in Action
 
@@ -28,7 +28,9 @@
 
 ## Key Features
 
-- **Sub-20ms Fault-Tolerant Linting:** 24 clean-room MIT-licensed rules with 1-click Quick-Fixes (`Convert File to FQCN`, Levenshtein _"Did you mean?"_, `var-naming[no-role-prefix]`) and debounced incremental revalidation.
+- **Sub-20ms Parse + Lint + Pure CST Formatter:** **30** clean-room MIT-licensed rules plus a semantics-preserving CST YAML/Jinja2 formatter (`Format Document`, `Format Selection`, `Ansible Lens: Format Document`) enforcing canonical `key-order`, `jinja[spacing]`, and `yaml[truthy]` with comment preservation and minimal targeted diffs.
+- **Safe vs. Unsafe Auto-Fix Model (`source.fixAll.ansibleLens`):** Automatically applies strictly safe fixes (`fqcn`, `no-free-form`, `jinja[spacing]`, `yaml-truthy`, `key-order`, `name[casing]`, `no-jinja-when`) on save, while keeping opinionated fixes (`hardcoded-secret`, `package-latest`, `risky-file-permissions`, `no-changed-when`, `var-naming[no-role-prefix]`) strictly as manual `Ctrl+.` / `Cmd+.` Quick-Fixes.
+- **Native `.ansible-lint` & `.yamllint` Discovery & Protections:** Discovers and live-reloads `.ansible-lint` (`profile`, `skip_list`, `warn_list`, `write_list`, `write_exclude_list`, `exclude_paths`, `extra_vars`) and `.yamllint` (`line-length`, `indentation`, `truthy`, `document-start`, `comments`, `empty-lines`, `braces`, `brackets`), honors `# noqa`, `# fmt: off/on`, `# fmt: skip`, and `# prettier-ignore`, and preserves `!vault |`, `!unsafe`, `{% raw %}`, and syntax-broken YAML verbatim.
 - **Pylance-Style Hover & `Ctrl+Click` Docs:** Rich Markdown hover cards with parameter tables, defaults, `choices`, and return schemas, plus configurable `Ctrl+Click` (`renderedPreview`, `openInBrowser`, `disabled`) with no permanent underlines.
 - **`register:` Return-Value Inference (`loop:`-Aware):** Autocompletes registered fields (`.stat.*`, `.rc`, `.stdout`, `.results[].*`) across tasks, multi-line `when:` lists, and `.j2` templates.
 - **22-Level Cross-File Variable Intelligence & `.j2` Templates:** Tracks `defaults/`, `vars/`, `group_vars/`, `host_vars/`, relative `vars_files:` (with `missing-vars-file` validation & cache eviction), `include_vars:`, inventory, `set_fact:`, and `register:`, with scoped completion ranking and smart `{{ | }}` auto-spacing.
@@ -37,14 +39,15 @@
 
 ## Comparison vs. `redhat.ansible`
 
-| Feature                                   | **Ansible Lens**        | **Red Hat Ansible**          |
-| :---------------------------------------- | :---------------------- | :--------------------------- |
-| **Native Windows (no WSL/Docker)**        | **Yes**                 | Requires WSL or EE container |
-| **Python / `ansible-lint` required**      | **No**                  | Required                     |
-| **Lint latency (300-line playbook)**      | **~10.7 ms**            | ~2,622 ms                    |
-| **`register:` return-value autocomplete** | **Yes** (`loop:`-aware) | Limited                      |
-| **22-level variable precedence hover**    | **Yes**                 | No                           |
-| **License**                               | **MIT**                 | GPL-3.0                      |
+| Feature                                   | **Ansible Lens**                                 | **Red Hat Ansible**                  |
+| :---------------------------------------- | :----------------------------------------------- | :----------------------------------- |
+| **Native Windows (no WSL/Docker)**        | **Yes**                                          | Requires WSL or EE container         |
+| **Python / `ansible-lint` required**      | **No**                                           | Required                             |
+| **Lint latency (300-line playbook)**      | **~10.7 ms**                                     | ~2,622 ms                            |
+| **CST formatting & safe autofix**         | **Yes** (<20ms CST, `source.fixAll.ansibleLens`) | External `ansible-lint --fix` / slow |
+| **`register:` return-value autocomplete** | **Yes** (`loop:`-aware)                          | Limited                              |
+| **22-level variable precedence hover**    | **Yes**                                          | No                                   |
+| **License**                               | **MIT**                                          | GPL-3.0                              |
 
 ## Verified Benchmarks
 
@@ -81,9 +84,9 @@ For offline or SLSA-verified `.vsix` installs, download the release artifacts fr
 
 ## Documentation
 
-- [Lint & Project Integrity Rules](https://github.com/amr-io/ansible-lens/blob/main/docs/rules.md)
-- [Configuration Reference](https://github.com/amr-io/ansible-lens/blob/main/docs/configuration.md)
-- [Troubleshooting Guide](https://github.com/amr-io/ansible-lens/blob/main/docs/troubleshooting.md)
+- [Lint & Project Integrity Rules](https://github.com/amr-io/ansible-lens/blob/main/docs/rules.md) — All 30 clean-room rules, `# noqa` pragmas, and Safe vs. Unsafe Quick-Fixes.
+- [Configuration Reference](https://github.com/amr-io/ansible-lens/blob/main/docs/configuration.md) — Settings (`lint.*`, `format.*`, `metadata.*`, `jinja.*`, `ansible.*`, `docs.*`), `.ansible-lint`/`.yamllint` discovery, `# fmt`/`# noqa` suppressions, `redhat.vscode-yaml` coexistence, and commands.
+- [Troubleshooting Guide](https://github.com/amr-io/ansible-lens/blob/main/docs/troubleshooting.md) — Windows & nested monorepos, `redhat.vscode-yaml` coexistence, and air-gapped mirror setup.
 
 ## Privacy
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IWorkspaceFs } from '../../src/contracts/types.js';
 import { checkProjectIntegrity } from '../../src/intelligence/index.js';
+import { parseAnsibleDocument } from '../../src/parser/index.js';
 import { makeAst, makeParam, makePlay, makeRange, makeTask } from './testFixtures.js';
 
 function createMemoryFs(files: Record<string, string>, dirs: readonly string[] = []): IWorkspaceFs {
@@ -286,5 +287,45 @@ describe('checkProjectIntegrity', () => {
     const missingRoleDiags = diagnostics.filter((d) => d.ruleId === 'missing-role');
     expect(missingRoleDiags).toHaveLength(1);
     expect(missingRoleDiags[0]?.message).toContain('truly_missing_role');
+  });
+
+  it('honors # noqa pragmas across integrity checks and attaches manual unsafe QuickFix for missing-handler typos', () => {
+    const playbook = [
+      '---',
+      '- name: Integrity check with # noqa and typo QuickFix',
+      '  hosts: all',
+      '  vars_files:',
+      '    - vars/missing_suppressed.yml # noqa: missing-vars-file',
+      '  roles:',
+      '    - nonexistent_role # noqa',
+      '  tasks:',
+      '    - name: Notify misspelled handler',
+      '      ansible.builtin.debug:',
+      '        msg: restart',
+      '      notify: restart_ngnix',
+      '    - name: Suppressed handler',
+      '      ansible.builtin.debug:',
+      '        msg: skip',
+      '      # noqa: missing-handler',
+      '      notify: totally_missing',
+      '  handlers:',
+      '    - name: restart_nginx',
+      '      ansible.builtin.debug:',
+      '        msg: restarted',
+      '',
+    ].join('\n');
+
+    const fs = createMemoryFs({ '/ws/site.yml': playbook }, ['/ws']);
+    const ast = parseAnsibleDocument('file:///ws/site.yml', playbook, 'playbook');
+    const diagnostics = checkProjectIntegrity(ast, '/ws', fs);
+
+    expect(diagnostics.some((d) => d.ruleId === 'missing-vars-file')).toBe(false);
+    expect(diagnostics.some((d) => d.ruleId === 'missing-role')).toBe(false);
+
+    const handlerDiags = diagnostics.filter((d) => d.ruleId === 'missing-handler');
+    expect(handlerDiags).toHaveLength(1);
+    expect(handlerDiags[0]?.message).toContain('restart_ngnix');
+    expect(handlerDiags[0]?.quickFixes[0]?.safety).toBe('unsafe');
+    expect(handlerDiags[0]?.quickFixes[0]?.edits[0]?.newText).toBe('restart_nginx');
   });
 });

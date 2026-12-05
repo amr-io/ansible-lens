@@ -139,6 +139,7 @@ describe('Intelligence & Linter Performance Budget (< 20ms)', () => {
     const playbookText = `${lines.join('\n')}\n`;
     expect(lines.length).toBeGreaterThanOrEqual(300);
 
+    // Warm up V8 TurboFan JIT tiers before measuring steady-state median
     for (let w = 0; w < 10; w++) {
       const ast = parseAnsibleDocument('file:///ws/site.yml', playbookText, 'playbook');
       lintAnsibleDocument(ast, registry);
@@ -147,7 +148,7 @@ describe('Intelligence & Linter Performance Budget (< 20ms)', () => {
 
     const runs: number[] = [];
     let formattedEditsCount = 0;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       const start = performance.now();
       const ast = parseAnsibleDocument('file:///ws/site.yml', playbookText, 'playbook');
       lintAnsibleDocument(ast, registry);

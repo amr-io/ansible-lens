@@ -33,6 +33,8 @@ export const COMMAND_OPEN_OFFICIAL_DOCS = 'ansibleLens.openOfficialDocs';
 export const COMMAND_REFRESH_METADATA = 'ansibleLens.refreshMetadata';
 export const COMMAND_CONVERT_FILE_TO_FQCN = 'ansibleLens.convertFileToFqcn';
 export const COMMAND_COPY_DIAGNOSTICS_INFO = 'ansibleLens.copyDiagnosticsInfo';
+/** Command ID for formatting the active Ansible document via the LSP CST formatter. */
+export const COMMAND_FORMAT_DOCUMENT = 'ansibleLens.formatDocument';
 
 let client: LanguageClient | undefined;
 let statusBarItem: vscode.StatusBarItem | undefined;
@@ -110,6 +112,13 @@ function readWorkspaceSettings(): ServerSettings {
         {},
       ),
       extraVars: cfg.get<readonly string[]>('lint.extraVars', []),
+    },
+    format: {
+      enabled: cfg.get<boolean>('format.enabled', true),
+      keyOrder: cfg.get<boolean>('format.keyOrder', true),
+      jinjaSpacing: cfg.get<boolean>('format.jinjaSpacing', true),
+      lineLength: cfg.get<number>('format.lineLength', 160),
+      applySafeFixes: cfg.get<boolean>('format.applySafeFixes', false),
     },
     metadata: {
       autoDownload: cfg.get<boolean>('metadata.autoDownload', true),
@@ -199,6 +208,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     },
   };
 
+  const fileWatchers: vscode.FileSystemWatcher[] = [
+    vscode.workspace.createFileSystemWatcher('**/*.{yml,yaml,ini,cfg,j2}'),
+    vscode.workspace.createFileSystemWatcher('**/.ansible-lint{,.yml,.yaml}'),
+    vscode.workspace.createFileSystemWatcher('**/.yamllint{,.yml,.yaml}'),
+  ];
+  context.subscriptions.push(...fileWatchers);
+
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
       { scheme: 'file', language: 'yaml' },
@@ -214,7 +230,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     outputChannel,
     initializationOptions: readWorkspaceSettings(),
     synchronize: {
-      fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{yml,yaml,ini,cfg,j2}'),
+      fileEvents: fileWatchers,
     },
   };
 
@@ -318,6 +334,65 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.env.clipboard.writeText(report);
       logger.info('Copied Ansible Lens diagnostics info to clipboard');
       return report;
+    }),
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand(COMMAND_FORMAT_DOCUMENT, async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor || !client || !client.isRunning()) {
+        return;
+      }
+      const doc = editor.document;
+      try {
+        const edits = await client.sendRequest<
+          {
+            readonly range: {
+              readonly start: { readonly line: number; readonly character: number };
+              readonly end: { readonly line: number; readonly character: number };
+            };
+            readonly newText: string;
+          }[]
+        >('ansibleLens/formatDocument', {
+          uri: doc.uri.toString(),
+          text: doc.getText(),
+          options: {
+            tabSize: typeof editor.options.tabSize === 'number' ? editor.options.tabSize : 2,
+            insertSpaces: true,
+          },
+        });
+        if (!Array.isArray(edits) || edits.length === 0) {
+          return;
+        }
+        const wsEdit = new vscode.WorkspaceEdit();
+        for (const edit of edits) {
+          wsEdit.replace(
+            doc.uri,
+            new vscode.Range(
+              new vscode.Position(edit.range.start.line, edit.range.start.character),
+              new vscode.Position(edit.range.end.line, edit.range.end.character),
+            ),
+            edit.newText,
+          );
+        }
+        const applied = await vscode.workspace.applyEdit(wsEdit);
+        if (applied) {
+          logger.info('Formatted Ansible document', {
+            uri: doc.uri.toString(),
+            edits: edits.length,
+          });
+        } else {
+          logger.warn('Failed to apply document formatting edits', {
+            uri: doc.uri.toString(),
+            edits: edits.length,
+          });
+        }
+      } catch (error) {
+        logger.error('Failed to format document', {
+          uri: doc.uri.toString(),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }),
   );
 
