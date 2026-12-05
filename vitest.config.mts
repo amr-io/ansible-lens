@@ -15,13 +15,19 @@ export default defineConfig({
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'lcov'],
-      include: ['packages/core/src/**/*.ts'],
-      exclude: ['packages/core/src/contracts/**', 'packages/core/src/index.ts'],
+      include: ['packages/core/src/**/*.ts', 'packages/server/src/**/*.ts'],
+      exclude: [
+        'packages/core/src/contracts/**',
+        'packages/core/src/index.ts',
+        'packages/server/src/index.ts',
+      ],
       thresholds: {
-        lines: 80,
-        branches: 80,
-        functions: 80,
-        statements: 80,
+        'packages/core/src/**/*.ts': {
+          lines: 80,
+          branches: 80,
+          functions: 80,
+          statements: 80,
+        },
       },
     },
   },

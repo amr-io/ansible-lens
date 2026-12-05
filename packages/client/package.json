@@ -157,7 +157,7 @@
   "scripts": {
     "build": "tsc -b tsconfig.json && node scripts/bundle.mjs",
     "typecheck": "tsc -b tsconfig.json && tsc -p tsconfig.json --noEmit",
-    "package:vsix": "npm run build && npx @vscode/vsce package --no-dependencies -o ansible-lens-0.1.2.vsix",
+    "package:vsix": "npm run build && npx --no-install @vscode/vsce package --no-dependencies",
     "test:e2e": "npm run build && node dist/e2e/runTest.cjs"
   },
   "dependencies": {

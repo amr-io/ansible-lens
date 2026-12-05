@@ -293,7 +293,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand(COMMAND_COPY_DIAGNOSTICS_INFO, async () => {
       const extVersion =
         (context.extension.packageJSON as { readonly version?: string } | undefined)?.version ??
-        '0.1.2';
+        'unknown';
       let serverInfo: DiagnosticsInfoReport | undefined;
       if (client && client.isRunning()) {
         try {
