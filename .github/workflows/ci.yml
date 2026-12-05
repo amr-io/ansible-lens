@@ -63,6 +63,10 @@ jobs:
       - name: Run unit, fuzz, performance & LSP integration tests with coverage
         run: npm test
 
+      - name: Publish test coverage summary
+        if: runner.os == 'Linux'
+        run: node scripts/coverage-summary.mjs
+
       - name: Install Xvfb & GTK/X11 shared libraries for headless VS Code E2E (Linux)
         if: runner.os == 'Linux'
         run: |
