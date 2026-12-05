@@ -404,9 +404,16 @@ export function tokenizeJinjaBlock(
 
   const scanned = scanContentTokens(content);
 
+  let segCursorIdx = 0;
+  let segCursorPos = contentBase;
   const tokens: JinjaToken[] = scanned.segments.map((seg) => {
-    const start = advancePosition(contentBase, content.slice(0, seg.start));
+    const start =
+      seg.start === segCursorIdx
+        ? segCursorPos
+        : advancePosition(segCursorPos, content.slice(segCursorIdx, seg.start));
     const end = advancePosition(start, content.slice(seg.start, seg.end));
+    segCursorIdx = seg.end;
+    segCursorPos = end;
     return {
       kind: seg.kind,
       value: seg.value,
@@ -414,9 +421,16 @@ export function tokenizeJinjaBlock(
     };
   });
 
+  let varCursorIdx = 0;
+  let varCursorPos = contentBase;
   const variables: JinjaVariableRef[] = scanned.variables.map((v) => {
-    const start = advancePosition(contentBase, content.slice(0, v.start));
+    const start =
+      v.start === varCursorIdx
+        ? varCursorPos
+        : advancePosition(varCursorPos, content.slice(varCursorIdx, v.start));
     const end = advancePosition(start, content.slice(v.start, v.end));
+    varCursorIdx = v.end;
+    varCursorPos = end;
     return {
       root: v.root,
       path: v.path,
@@ -462,6 +476,8 @@ export function extractJinjaBlocksFromText(
   let i = 0;
   const len = text.length;
   let insideRawBlock = false;
+  let posCursorIdx = 0;
+  let posCursor = basePos;
 
   while (i < len) {
     const ch = text[i];
@@ -542,8 +558,13 @@ export function extractJinjaBlocksFromText(
           continue;
         }
 
-        const startPos = advancePosition(basePos, text.slice(0, startIdx));
-        blocks.push(tokenizeJinjaBlock(raw, kind, startPos.offset, startPos.line, startPos.column));
+        if (startIdx > posCursorIdx) {
+          posCursor = advancePosition(posCursor, text.slice(posCursorIdx, startIdx));
+          posCursorIdx = startIdx;
+        }
+        blocks.push(
+          tokenizeJinjaBlock(raw, kind, posCursor.offset, posCursor.line, posCursor.column),
+        );
         i = Math.max(endIdx, startIdx + 2);
         continue;
       }

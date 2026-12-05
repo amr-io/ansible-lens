@@ -445,4 +445,60 @@ describe('Fault-tolerant YAML CST + Jinja2 AST parser (`parseAnsibleDocument`)',
     expect(ast.tasks[1]?.noLog).toBe(true);
     expect(ast.rawTruthyValues.some((r) => r.rawValue === 'no')).toBe(true);
   });
+
+  it('parses !vault and !unsafe custom YAML tags cleanly with zero errors and skips Jinja inside !unsafe', () => {
+    const playbook = [
+      '---',
+      '- name: Custom YAML tags test',
+      '  hosts: localhost',
+      '  vars:',
+      '    vault_secret: !vault |',
+      '      $ANSIBLE_VAULT;1.1;AES256',
+      '      313233343536',
+      "    unsafe_scalar: !unsafe '{{ unparsed_unsafe_var }}'",
+      '    unsafe_map: !unsafe',
+      '      nested: "{{ nested_unsafe_var }}"',
+      '    unsafe_seq: !unsafe',
+      '      - "{{ item_unsafe_var }}"',
+      '    normal_var: "{{ parsed_normal_var }}"',
+      '  tasks:',
+      '    - name: Print safe var',
+      '      ansible.builtin.debug:',
+      '        msg: "{{ parsed_normal_var }}"',
+      '',
+    ].join('\n');
+
+    const ast = parseAnsibleDocument('file:///site.yml', playbook);
+    expect(ast.syntaxErrors).toEqual([]);
+    expect(ast.variables.some((v) => v.name === 'vault_secret')).toBe(true);
+    expect(ast.variables.some((v) => v.name === 'unsafe_scalar')).toBe(true);
+    const extractedRoots = ast.jinjaBlocks.flatMap((b) => b.variables.map((v) => v.root));
+    expect(extractedRoots).toContain('parsed_normal_var');
+    expect(extractedRoots).not.toContain('unparsed_unsafe_var');
+    expect(extractedRoots).not.toContain('nested_unsafe_var');
+    expect(extractedRoots).not.toContain('item_unsafe_var');
+  });
+
+  it('parses multi-document YAML streams without MULTIPLE_DOCS syntax errors', () => {
+    const multiDoc = [
+      '---',
+      '- name: First play',
+      '  hosts: web',
+      '  tasks:',
+      '    - name: Ping web',
+      '      ansible.builtin.ping:',
+      '---',
+      '- name: Second play',
+      '  hosts: db',
+      '  tasks:',
+      '    - name: Ping db',
+      '      ansible.builtin.ping:',
+      '',
+    ].join('\n');
+
+    const ast = parseAnsibleDocument('file:///site.yml', multiDoc);
+    expect(ast.syntaxErrors).toEqual([]);
+    expect(ast.plays.length).toBeGreaterThanOrEqual(2);
+    expect(ast.tasks.map((t) => t.name)).toEqual(['Ping web', 'Ping db']);
+  });
 });

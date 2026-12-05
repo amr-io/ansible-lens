@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import {
   createDefaultMetadataRegistry,
+  formatAnsibleDocument,
   lintAnsibleDocument,
   parseAnsibleDocument,
 } from '../packages/core/dist/index.js';
@@ -53,9 +54,10 @@ const registry = createDefaultMetadataRegistry();
 const playbookUri = `file://${playbookPath}`;
 
 // Warmup V8 JIT (represents a warm persistent LSP server process)
-for (let w = 0; w < 3; w++) {
+for (let w = 0; w < 10; w++) {
   const ast = parseAnsibleDocument(playbookUri, playbookText, 'playbook');
   lintAnsibleDocument(ast, registry);
+  formatAnsibleDocument(playbookUri, playbookText, { forcedKind: 'playbook' });
 }
 
 const lensTimesMs = [];
@@ -64,6 +66,7 @@ for (let i = 0; i < RUNS; i++) {
   const t0 = performance.now();
   const ast = parseAnsibleDocument(playbookUri, playbookText, 'playbook');
   const diags = lintAnsibleDocument(ast, registry);
+  formatAnsibleDocument(playbookUri, playbookText, { forcedKind: 'playbook' });
   const elapsed = performance.now() - t0;
   lensTimesMs.push(elapsed);
   lensDiagCount = diags.length;
@@ -113,13 +116,14 @@ const report = [
   '',
   `- **Fixture:** ${lineCount} lines (49 tasks)`,
   `- **Runs:** ${RUNS}`,
+  `- **Scope:** Parse + Lint + CST Format`,
   `- **Environment:** ${os.platform()} ${os.arch()} (${os.release()}) · ${cpuCores} vCPU (${cpuModel}) · ${totalRamGb} GB RAM`,
   `- **Node.js:** ${process.version}`,
   `- **ansible-lint:** ${ansibleLintVersion}`,
   '',
   '| Tool | Runtime | Median (ms) | Runs (ms) | Diagnostics |',
   '| :--- | :--- | ---: | :--- | ---: |',
-  `| **Ansible Lens** (in-process LSP) | Pure TypeScript / Node.js | **${lensMedian.toFixed(2)} ms** | ${lensTimesMs.map((t) => t.toFixed(2)).join(', ')} | ${lensDiagCount} |`,
+  `| **Ansible Lens** (parse + lint + format) | Pure TypeScript / Node.js | **${lensMedian.toFixed(2)} ms** | ${lensTimesMs.map((t) => t.toFixed(2)).join(', ')} | ${lensDiagCount} |`,
   lintMedian !== null
     ? `| **ansible-lint** (CLI) | Python | **${lintMedian.toFixed(1)} ms** | ${ansibleLintTimesMs.map((t) => t.toFixed(1)).join(', ')} | — |`
     : '| **ansible-lint** (CLI) | Python | _not installed_ | — | — |',
@@ -130,4 +134,8 @@ const report = [
 console.log(report);
 if (process.env.GITHUB_STEP_SUMMARY) {
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${report}\n`, 'utf8');
+}
+if (lensMedian >= 20) {
+  console.error(`Performance budget exceeded: ${lensMedian.toFixed(2)}ms >= 20ms`);
+  process.exit(1);
 }
