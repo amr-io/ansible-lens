@@ -1309,6 +1309,9 @@ function checkUndefinedVariables(
   options: LintOptions | undefined,
   diagnostics: LintDiagnostic[],
 ): void {
+  if (ast.jinjaBlocks.length === 0) {
+    return;
+  }
   const known = new Set<string>();
   if (options?.knownVariables) {
     for (const v of options.knownVariables) {

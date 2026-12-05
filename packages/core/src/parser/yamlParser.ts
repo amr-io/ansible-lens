@@ -288,10 +288,13 @@ function collectJinjaFromNode(
       return;
     }
     if (isScalar(n)) {
-      const [startOffset] = getNodeOffsets(n);
-      const startPos = index.positionAt(startOffset);
       const rawText = getScalarRawText(n, text);
-      if (rawText.includes('{{') || rawText.includes('{%') || rawText.includes('{#')) {
+      if (
+        rawText.includes('{') &&
+        (rawText.includes('{{') || rawText.includes('{%') || rawText.includes('{#'))
+      ) {
+        const [startOffset] = getNodeOffsets(n);
+        const startPos = index.positionAt(startOffset);
         const blocks = extractJinjaBlocksFromText(
           rawText,
           startPos.offset,
@@ -340,6 +343,34 @@ const PLAY_DELEGATED_TASK_KEYS = new Set(['pre_tasks', 'tasks', 'post_tasks', 'h
 
 const BLOCK_DELEGATED_TASK_KEYS = new Set(['block', 'rescue', 'always']);
 
+function inspectValueForTruthy(
+  val: unknown,
+  associatedKey: string | undefined,
+  ctx: ParseContext,
+  localDuplicates: DuplicateKeyOccurrence[],
+  localTruthy: RawTruthyOccurrence[],
+): void {
+  if (isScalar(val)) {
+    const rawTruthy = isNonStandardPlainTruthyScalar(val);
+    if (rawTruthy !== undefined) {
+      const occ: RawTruthyOccurrence =
+        associatedKey !== undefined
+          ? { key: associatedKey, rawValue: rawTruthy, range: getNodeRange(val, ctx.index) }
+          : { rawValue: rawTruthy, range: getNodeRange(val, ctx.index) };
+      localTruthy.push(occ);
+      ctx.rawTruthyValues.push(occ);
+    }
+  } else if (isSeq(val)) {
+    for (const item of val.items) {
+      inspectValueForTruthy(item, associatedKey, ctx, localDuplicates, localTruthy);
+    }
+  } else if (isMap(val)) {
+    const nested = scanMapDuplicatesAndTruthy(val, ctx);
+    localDuplicates.push(...nested.localDuplicates);
+    localTruthy.push(...nested.localTruthy);
+  }
+}
+
 function scanMapDuplicatesAndTruthy(
   mapNode: YAMLMap,
   ctx: ParseContext,
@@ -371,29 +402,7 @@ function scanMapDuplicatesAndTruthy(
       continue;
     }
 
-    const inspectValueForTruthy = (val: unknown, associatedKey: string | undefined): void => {
-      if (isScalar(val)) {
-        const rawTruthy = isNonStandardPlainTruthyScalar(val);
-        if (rawTruthy !== undefined) {
-          const occ: RawTruthyOccurrence =
-            associatedKey !== undefined
-              ? { key: associatedKey, rawValue: rawTruthy, range: getNodeRange(val, ctx.index) }
-              : { rawValue: rawTruthy, range: getNodeRange(val, ctx.index) };
-          localTruthy.push(occ);
-          ctx.rawTruthyValues.push(occ);
-        }
-      } else if (isSeq(val)) {
-        for (const item of val.items) {
-          inspectValueForTruthy(item, associatedKey);
-        }
-      } else if (isMap(val)) {
-        const nested = scanMapDuplicatesAndTruthy(val, ctx);
-        localDuplicates.push(...nested.localDuplicates);
-        localTruthy.push(...nested.localTruthy);
-      }
-    };
-
-    inspectValueForTruthy(pair.value, keyName);
+    inspectValueForTruthy(pair.value, keyName, ctx, localDuplicates, localTruthy);
   }
 
   return { localDuplicates, localTruthy };
