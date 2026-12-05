@@ -1,4 +1,4 @@
-import { isMap, isPair, isScalar, isSeq, parseDocument } from 'yaml';
+import { Composer, Parser, isMap, isPair, isScalar, isSeq } from 'yaml';
 import type { Node as YamlNode, Pair as YamlPair, Scalar as YamlScalar, YAMLMap } from 'yaml';
 import type {
   AnsibleDocumentAst,
@@ -17,6 +17,7 @@ import type {
   VariableSourceKind,
   VarsFileRefNode,
 } from '../contracts/types.js';
+import { ANSIBLE_YAML_CUSTOM_TAGS, isOpaqueAnsibleTag } from './customTags.js';
 import { detectAnsibleDocument } from './heuristics.js';
 import { extractJinjaBlocksFromText, tokenizeJinjaBlock } from './jinja.js';
 import { OffsetIndex } from './sourceMap.js';
@@ -305,15 +306,30 @@ function isNonStandardPlainTruthyScalar(node: YamlScalar): string | undefined {
   return undefined;
 }
 
+function getNodeTag(node: unknown): unknown {
+  if (node !== null && typeof node === 'object') {
+    return (node as { tag?: unknown }).tag;
+  }
+  return undefined;
+}
+
 function collectJinjaFromNode(
   node: unknown,
   text: string,
   index: OffsetIndex,
   allJinjaBlocks: JinjaBlockNode[],
+  opaqueTagRanges: Array<[number, number]>,
 ): JinjaBlockNode[] {
   const localBlocks: JinjaBlockNode[] = [];
 
   const visit = (n: unknown): void => {
+    if (isOpaqueAnsibleTag(getNodeTag(n))) {
+      const [start, end] = getNodeOffsets(n);
+      if (end > start) {
+        opaqueTagRanges.push([start, end]);
+      }
+      return;
+    }
     if (isScalar(n)) {
       const [startOffset] = getNodeOffsets(n);
       const startPos = index.positionAt(startOffset);
@@ -356,6 +372,7 @@ interface ParseContext {
   readonly text: string;
   readonly index: OffsetIndex;
   readonly jinjaBlocks: JinjaBlockNode[];
+  readonly opaqueTagRanges: Array<[number, number]>;
   readonly duplicateKeys: DuplicateKeyOccurrence[];
   readonly rawTruthyValues: RawTruthyOccurrence[];
   readonly variables: VariableDeclNode[];
@@ -439,7 +456,13 @@ function parseTaskParamsFromMap(mapNode: YAMLMap, ctx: ParseContext): TaskParamN
     const valueRange = pair.value ? getNodeRange(pair.value, ctx.index) : keyRange;
     const rawText = pair.value ? getNodeRawText(pair.value, ctx.text) : '';
     const value = toPlainJsValue(pair.value);
-    const jinjaBlocks = collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+    const jinjaBlocks = collectJinjaFromNode(
+      pair.value,
+      ctx.text,
+      ctx.index,
+      ctx.jinjaBlocks,
+      ctx.opaqueTagRanges,
+    );
     const suboptions = isMap(pair.value) ? parseTaskParamsFromMap(pair.value, ctx) : undefined;
 
     const param: TaskParamNode =
@@ -552,7 +575,7 @@ function extractVariablesFromMap(
       sourceKind,
     });
 
-    collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+    collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
   }
 }
 
@@ -605,7 +628,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
       ) {
         parseImplicitJinjaNode(pair.value, ctx);
       } else {
-        collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+        collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       }
     }
     return collected;
@@ -648,7 +671,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
     if (key === 'name') {
       name = scalarToString(pair.value);
       nameRange = getNodeRange(pair.key, ctx.index);
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -663,7 +686,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
     if ((LOOP_KEYWORDS as readonly string[]).includes(key)) {
       loopKind = key as TaskLoopKind;
       loop = toPlainJsValue(pair.value);
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -677,7 +700,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
           loopVar = scalarToString(lcPair.value);
         }
       }
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -764,7 +787,7 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
     }
 
     if (TASK_DIRECTIVE_KEYS.has(key)) {
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       continue;
     }
 
@@ -825,9 +848,21 @@ function parseTaskOrBlockMap(mapNode: YAMLMap, ctx: ParseContext): TaskNode[] {
     }
   } else if (isScalar(modulePair.value)) {
     freeFormArg = scalarToString(modulePair.value);
-    collectJinjaFromNode(modulePair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+    collectJinjaFromNode(
+      modulePair.value,
+      ctx.text,
+      ctx.index,
+      ctx.jinjaBlocks,
+      ctx.opaqueTagRanges,
+    );
   } else if (modulePair.value !== null && modulePair.value !== undefined) {
-    collectJinjaFromNode(modulePair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+    collectJinjaFromNode(
+      modulePair.value,
+      ctx.text,
+      ctx.index,
+      ctx.jinjaBlocks,
+      ctx.opaqueTagRanges,
+    );
   }
 
   if (argsMap !== undefined) {
@@ -997,13 +1032,13 @@ function parsePlayMap(mapNode: YAMLMap, ctx: ParseContext): PlayNode {
 
     if (key === 'name') {
       name = scalarToString(pair.value);
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'hosts') {
       hosts = scalarToString(pair.value);
       hostsRange = pair.value
         ? getNodeRange(pair.value, ctx.index)
         : getNodeRange(pair.key, ctx.index);
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     } else if (key === 'become') {
       become = scalarToBoolean(pair.value);
     } else if (key === 'vars' && isMap(pair.value)) {
@@ -1022,7 +1057,7 @@ function parsePlayMap(mapNode: YAMLMap, ctx: ParseContext): PlayNode {
     } else if (key === 'handlers') {
       handlers = parseTaskList(pair.value, ctx);
     } else if (!PLAY_DIRECTIVE_KEYS.has(key)) {
-      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks);
+      collectJinjaFromNode(pair.value, ctx.text, ctx.index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     }
   }
 
@@ -1081,9 +1116,29 @@ function collectSyntaxErrors(
   }
 }
 
-function fallbackJinjaScan(text: string, index: OffsetIndex, out: JinjaBlockNode[]): void {
+function isOffsetInOpaqueRange(
+  offset: number,
+  opaqueTagRanges: readonly [number, number][],
+): boolean {
+  for (const [start, end] of opaqueTagRanges) {
+    if (offset >= start && offset < end) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function fallbackJinjaScan(
+  text: string,
+  index: OffsetIndex,
+  out: JinjaBlockNode[],
+  opaqueTagRanges: readonly [number, number][],
+): void {
   const blocks = extractJinjaBlocksFromText(text, 0, 0, 0);
   for (const b of blocks) {
+    if (isOffsetInOpaqueRange(b.range.start.offset, opaqueTagRanges)) {
+      continue;
+    }
     // Avoid duplicating blocks already recorded at identical offset
     const exists = out.some(
       (existing) =>
@@ -1113,6 +1168,7 @@ export function parseAnsibleDocument(
     text,
     index,
     jinjaBlocks: [],
+    opaqueTagRanges: [],
     duplicateKeys: [],
     rawTruthyValues: [],
     variables: [],
@@ -1125,7 +1181,7 @@ export function parseAnsibleDocument(
 
   if (text.trim().length === 0 || detectedKind === 'template') {
     if (detectedKind === 'template' && text.length > 0) {
-      fallbackJinjaScan(text, index, ctx.jinjaBlocks);
+      fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
     }
     return {
       uri,
@@ -1145,50 +1201,57 @@ export function parseAnsibleDocument(
   let effectiveKind: AnsibleDocumentKind = detectedKind;
 
   try {
-    const doc = parseDocument(text, {
+    const parser = new Parser();
+    const cstTokens = Array.from(parser.parse(text));
+    const composer = new Composer({
       keepSourceTokens: true,
       strict: false,
       prettyErrors: false,
+      customTags: ANSIBLE_YAML_CUSTOM_TAGS,
     });
+    const docs = Array.from(composer.compose(cstTokens, true, text.length));
+    collectSyntaxErrors(composer.streamInfo().errors, index, ctx.syntaxErrors);
 
-    collectSyntaxErrors(doc.errors, index, ctx.syntaxErrors);
+    for (const doc of docs) {
+      collectSyntaxErrors(doc.errors, index, ctx.syntaxErrors);
 
-    const root: YamlNode | null = doc.contents;
+      const root: YamlNode | null = doc.contents;
 
-    if (isSeq(root)) {
-      const looksLikePlaybook =
-        effectiveKind === 'playbook' ||
-        (effectiveKind === 'unknown' &&
-          root.items.some((item) => isMap(item) && isPlayMap(item, text)));
+      if (isSeq(root)) {
+        const looksLikePlaybook =
+          effectiveKind === 'playbook' ||
+          (effectiveKind === 'unknown' &&
+            root.items.some((item) => isMap(item) && isPlayMap(item, text)));
 
-      if (looksLikePlaybook) {
-        if (effectiveKind === 'unknown') {
-          effectiveKind = 'playbook';
-        }
-        for (const item of root.items) {
-          if (isMap(item)) {
-            const play = parsePlayMap(item, ctx);
-            plays.push(play);
-            topTasks.push(...play.preTasks, ...play.tasks, ...play.postTasks);
-            topHandlers.push(...play.handlers);
+        if (looksLikePlaybook) {
+          if (effectiveKind === 'unknown') {
+            effectiveKind = 'playbook';
           }
+          for (const item of root.items) {
+            if (isMap(item)) {
+              const play = parsePlayMap(item, ctx);
+              plays.push(play);
+              topTasks.push(...play.preTasks, ...play.tasks, ...play.postTasks);
+              topHandlers.push(...play.handlers);
+            }
+          }
+        } else if (effectiveKind === 'handlers') {
+          const parsed = parseTaskList(root, ctx);
+          topHandlers.push(...parsed);
+        } else {
+          if (effectiveKind === 'unknown') {
+            effectiveKind = 'tasks';
+          }
+          const parsed = parseTaskList(root, ctx);
+          topTasks.push(...parsed);
         }
-      } else if (effectiveKind === 'handlers') {
-        const parsed = parseTaskList(root, ctx);
-        topHandlers.push(...parsed);
-      } else {
-        if (effectiveKind === 'unknown') {
-          effectiveKind = 'tasks';
-        }
-        const parsed = parseTaskList(root, ctx);
-        topTasks.push(...parsed);
+      } else if (isMap(root)) {
+        scanMapDuplicatesAndTruthy(root, ctx);
+        const varSourceKind = variableSourceKindForDocKind(effectiveKind);
+        extractVariablesFromMap(root, varSourceKind, ctx);
+      } else if (isScalar(root)) {
+        collectJinjaFromNode(root, text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       }
-    } else if (isMap(root)) {
-      scanMapDuplicatesAndTruthy(root, ctx);
-      const varSourceKind = variableSourceKindForDocKind(effectiveKind);
-      extractVariablesFromMap(root, varSourceKind, ctx);
-    } else if (isScalar(root)) {
-      collectJinjaFromNode(root, text, index, ctx.jinjaBlocks);
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown YAML parse error';
@@ -1200,7 +1263,7 @@ export function parseAnsibleDocument(
   }
 
   // Ensure any Jinja2 blocks in malformed/unparsed lines are still captured for completion & hover
-  fallbackJinjaScan(text, index, ctx.jinjaBlocks);
+  fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
 
   return {
     uri,

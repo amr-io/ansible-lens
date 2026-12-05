@@ -388,7 +388,8 @@ export type LintRuleId =
   | 'missing-vars-file'
   | 'unknown-inventory-host'
   | 'undefined-variable'
-  | 'var-naming[no-role-prefix]';
+  | 'var-naming[no-role-prefix]'
+  | 'yaml[line-length]';
 
 /** Configuration options passed to `lintAnsibleDocument`. */
 export interface LintOptions {
@@ -400,9 +401,11 @@ export interface LintOptions {
   readonly profile?: 'minimal' | 'basic' | 'moderate' | 'production';
   /** Per-rule severity overrides (`error`, `warning`, `info`, or `off`). */
   readonly ruleOverrides?: Readonly<Record<string, LintSeverity | 'off'>>;
+  /** Maximum line length enforced by `yaml[line-length]` (default `160`; `<= 0` disables). */
+  readonly lineLength?: number;
 }
 
-/** Text replacement edit for a Quick-Fix action. */
+/** Text replacement edit for a Quick-Fix or formatting action. */
 export interface TextEditSpec {
   readonly range: SourceRange;
   readonly newText: string;
@@ -431,4 +434,101 @@ export interface IWorkspaceFs {
   exists(filePath: string): boolean;
   readFile(filePath: string): string | undefined;
   listFiles(dirPath: string): readonly string[];
+}
+
+/** Parsed representation of a project's `.ansible-lint` configuration file. */
+export interface AnsibleLintProjectConfig {
+  readonly configPath?: string;
+  readonly profile?: 'minimal' | 'basic' | 'moderate' | 'production';
+  readonly skipList: readonly string[];
+  readonly warnList: readonly string[];
+  readonly enableList: readonly string[];
+  readonly writeList: readonly string[];
+  readonly writeExcludeList: readonly string[];
+  readonly excludePaths: readonly string[];
+  readonly varNamingPattern?: string;
+  readonly taskNamePrefix?: string;
+  readonly extraVars?: Readonly<Record<string, unknown>>;
+}
+
+/** Parsed representation of a project's `.yamllint` configuration file. */
+export interface YamllintProjectConfig {
+  readonly configPath?: string;
+  readonly lineLengthMax?: number;
+  readonly lineLengthDisabled?: boolean;
+  readonly indentSpaces?: number;
+  readonly indentSequences?: boolean | 'whatever' | 'consistent';
+  readonly truthyDisabled?: boolean;
+  readonly truthyAllowedValues?: readonly string[];
+  readonly truthyCheckKeys?: boolean;
+  readonly documentStartPresent?: boolean;
+  readonly documentStartDisabled?: boolean;
+  readonly commentsMinSpacesFromContent?: number;
+  readonly commentsRequireStartingSpace?: boolean;
+  readonly commentsDisabled?: boolean;
+  readonly emptyLinesMax?: number;
+  readonly emptyLinesMaxEnd?: number;
+  readonly bracesMinSpacesInside?: number;
+  readonly bracesMaxSpacesInside?: number;
+  readonly bracketsMinSpacesInside?: number;
+  readonly bracketsMaxSpacesInside?: number;
+}
+
+/** Combined `.ansible-lint` and `.yamllint` configuration discovered for an Ansible project. */
+export interface AnsibleProjectConfig {
+  readonly rootDir: string;
+  readonly ansibleLint?: AnsibleLintProjectConfig;
+  readonly yamllint?: YamllintProjectConfig;
+}
+
+/** Options controlling the clean-room YAML CST formatter. */
+export interface FormatterOptions {
+  /** Master toggle (`false` returns empty edits immediately). */
+  readonly enabled?: boolean;
+  /** Number of spaces per indentation level (default `2`). */
+  readonly indentSize?: number;
+  /** Whether block sequence `-` items indent inside parent mappings (default `true`). */
+  readonly indentSequences?: boolean;
+  /** Ensure `---` document-start marker is present (default `true`). */
+  readonly documentStart?: boolean;
+  /** Reorder task/play/block keys into canonical `ansible-lint` `key-order` (default `true`). */
+  readonly keyOrder?: boolean;
+  /** Normalize Jinja2 spacing inside single-line scalar expressions/tags (default `true`). */
+  readonly jinjaSpacing?: boolean;
+  /** Normalize plain YAML 1.1 truthy scalars (`yes`/`no`/`on`/`off`) to `true`/`false` (default `true`). */
+  readonly truthy?: boolean;
+  /** Permitted truthy values when `.yamllint` customizes `truthy.allowed-values` (default `['true', 'false']`). */
+  readonly truthyAllowedValues?: readonly string[];
+  /** Require a space after leading `#` runs in comments (default `true`). */
+  readonly commentsRequireSpace?: boolean;
+  /** Minimum spaces before inline `#` comments (default `1`). */
+  readonly commentsMinSpacesFromContent?: number;
+  /** Inner spaces inside non-empty flow braces `{ ... }` (default `1`). */
+  readonly bracesSpacesInside?: number;
+  /** Inner spaces inside non-empty flow brackets `[ ... ]` (default `0`). */
+  readonly bracketsSpacesInside?: number;
+  /** Maximum consecutive blank lines inside sequences/mappings (default `1`). */
+  readonly emptyLinesMax?: number;
+  /** Configured line-length budget (never force-wraps in formatter; informs lint/docs). */
+  readonly lineLength?: number;
+  /** Whether the workspace contains `ansible.cfg` for Smart Hybrid Activation. */
+  readonly hasWorkspaceAnsibleCfg?: boolean;
+  /** Optional explicit document kind override. */
+  readonly forcedKind?: AnsibleDocumentKind;
+  /** Discovered `.ansible-lint` / `.yamllint` project configuration. */
+  readonly projectConfig?: AnsibleProjectConfig;
+  /** Optional range constraint for `textDocument/rangeFormatting`. */
+  readonly range?: SourceRange;
+}
+
+/** Reason formatting was intentionally skipped with zero edits. */
+export type FormatSkipReason =
+  'disabled' | 'non-ansible' | 'template' | 'excluded' | 'syntax-error' | 'empty';
+
+/** Result returned by `formatAnsibleDocument` / `formatAnsibleRange`. */
+export interface FormatDocumentResult {
+  readonly formattedText: string;
+  readonly edits: readonly TextEditSpec[];
+  readonly changed: boolean;
+  readonly skippedReason?: FormatSkipReason;
 }
