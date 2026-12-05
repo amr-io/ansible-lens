@@ -326,4 +326,46 @@ describe('lintAnsibleDocument — all clean-room rules & Quick-Fixes', () => {
     expect(secretDiags[0]?.quickFixes[1]?.edits[0]?.newText).toContain('no_log: true');
     expect(secretDiags[1]?.quickFixes[0]?.edits[0]?.newText).toBe("'{{ vault_db_password }}'");
   });
+
+  it('enforces yaml[line-length] in lintAnsibleDocument while excluding URLs, # noqa, and minimal profile', () => {
+    const registry = createTestMetadataRegistry();
+    const longWords = 'word '.repeat(35).trim();
+    const text = [
+      '---',
+      '- name: Line length test',
+      '  hosts: all',
+      '  tasks:',
+      '    - name: Long debug line',
+      '      ansible.builtin.debug:',
+      `        msg: "${longWords}"`,
+      '    - name: Long URL line excluded',
+      '      ansible.builtin.uri:',
+      `        url: https://example.com/${'segment/'.repeat(25)}`,
+      '    - name: Suppressed line excluded',
+      '      ansible.builtin.debug:',
+      `        msg: "${longWords}"  # noqa: yaml[line-length]`,
+      '',
+    ].join('\n');
+
+    const ast = makeAst('file:///ws/site.yml', 'playbook', { text });
+    const moderateDiags = lintAnsibleDocument(ast, registry);
+    const lineLengthDiags = moderateDiags.filter((d) => d.ruleId === 'yaml[line-length]');
+    expect(lineLengthDiags).toHaveLength(1);
+    expect(lineLengthDiags[0]?.severity).toBe('warning');
+    expect(lineLengthDiags[0]?.quickFixes).toEqual([]);
+
+    const prodDiags = lintAnsibleDocument(ast, registry, { profile: 'production' });
+    expect(prodDiags.find((d) => d.ruleId === 'yaml[line-length]')?.severity).toBe('error');
+
+    const minimalDiags = lintAnsibleDocument(ast, registry, { profile: 'minimal' });
+    expect(minimalDiags.some((d) => d.ruleId === 'yaml[line-length]')).toBe(false);
+
+    const overriddenDiags = lintAnsibleDocument(ast, registry, {
+      ruleOverrides: { 'yaml[line-length]': 'off' },
+    });
+    expect(overriddenDiags.some((d) => d.ruleId === 'yaml[line-length]')).toBe(false);
+
+    const customWidthDiags = lintAnsibleDocument(ast, registry, { lineLength: 400 });
+    expect(customWidthDiags.some((d) => d.ruleId === 'yaml[line-length]')).toBe(false);
+  });
 });

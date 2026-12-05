@@ -18,6 +18,9 @@ import type {
 } from '../contracts/types.js';
 import { findClosestMatch } from '../intelligence/similarity.js';
 import { advancePosition } from '../parser/sourceMap.js';
+import { checkLineLength } from './lineLength.js';
+
+export { checkLineLength } from './lineLength.js';
 
 const DEFAULT_FQCN_MAP: Readonly<Record<string, string>> = {
   apt: 'ansible.builtin.apt',
@@ -1477,6 +1480,9 @@ export function lintAnsibleDocument(
   const tasks = collectAllTasks(ast);
 
   lintSyntaxAndYamlBasics(ast, tasks, diagnostics);
+  if (ast.kind !== 'template') {
+    diagnostics.push(...checkLineLength(ast.text, options?.lineLength ?? 160));
+  }
   checkHardcodedSecrets(ast, tasks, diagnostics);
   checkRoleVariablePrefixNaming(ast, tasks, diagnostics);
   checkUndefinedVariables(ast, tasks, options, diagnostics);

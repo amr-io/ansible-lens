@@ -1,12 +1,14 @@
 import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import type { IWorkspaceFs, TaskNode } from '../../src/contracts/types.js';
+import { formatAnsibleDocument } from '../../src/formatter/index.js';
 import {
   WorkspaceVariableGraph,
   checkProjectIntegrity,
   inferRegisteredVariables,
 } from '../../src/intelligence/index.js';
 import { lintAnsibleDocument } from '../../src/linter/index.js';
+import { parseAnsibleDocument } from '../../src/parser/index.js';
 import {
   createTestMetadataRegistry,
   makeAst,
@@ -109,5 +111,122 @@ describe('Intelligence & Linter Performance Budget (< 20ms)', () => {
     expect(integrityDiags).toEqual([]);
     expect(lintDiags).toEqual([]);
     expect(elapsedMs).toBeLessThan(20);
+  });
+
+  it('parses, lints, and CST-formats a 300-line playbook in < 20ms median', () => {
+    const registry = createTestMetadataRegistry();
+    const lines: string[] = [
+      '- hosts: webservers',
+      '  name: Large production playbook',
+      '  gather_facts: no',
+      '  vars:',
+      '    app_port: 8080',
+      '    app_env: production',
+      '  tasks:',
+    ];
+
+    for (let i = 0; i < 49; i++) {
+      lines.push(
+        `    - when: app_port == 8080`,
+        `      ansible.builtin.copy:`,
+        `        content: "PORT={{app_port}} ENV={{app_env}} UNIT=${i}"`,
+        `        dest: /etc/app-${i}.conf`,
+        `        force: yes`,
+        `      name: Configure service unit ${i}`,
+      );
+    }
+
+    const playbookText = `${lines.join('\n')}\n`;
+    expect(lines.length).toBeGreaterThanOrEqual(300);
+
+    for (let w = 0; w < 10; w++) {
+      const ast = parseAnsibleDocument('file:///ws/site.yml', playbookText, 'playbook');
+      lintAnsibleDocument(ast, registry);
+      formatAnsibleDocument('file:///ws/site.yml', playbookText, { forcedKind: 'playbook' });
+    }
+
+    const runs: number[] = [];
+    let formattedEditsCount = 0;
+    for (let i = 0; i < 5; i++) {
+      const start = performance.now();
+      const ast = parseAnsibleDocument('file:///ws/site.yml', playbookText, 'playbook');
+      lintAnsibleDocument(ast, registry);
+      const formatted = formatAnsibleDocument('file:///ws/site.yml', playbookText, {
+        forcedKind: 'playbook',
+      });
+      runs.push(performance.now() - start);
+      formattedEditsCount = formatted.edits.length;
+    }
+
+    const sorted = [...runs].sort((a, b) => a - b);
+    const medianMs = sorted[Math.floor(sorted.length / 2)] ?? 999;
+    expect(formattedEditsCount).toBeGreaterThan(0);
+    expect(medianMs).toBeLessThan(20);
+  });
+
+  it('formats a 300-line playbook with CST formatter alone in < 20ms median', () => {
+    const lines: string[] = [
+      '# Production web tier deployment',
+      '- hosts: webservers',
+      '  name: Deploy web application',
+      '  become: yes',
+      '  vars:',
+      '    app_port: 8080',
+      '    app_workers: 4',
+      '    enabled_modules: [ssl, headers, proxy]',
+      '',
+      '  tasks:',
+    ];
+    for (let i = 0; i < 35; i++) {
+      if (i % 5 === 0) {
+        lines.push('    - when: yes');
+        lines.push(`      #Configure script ${i}`);
+        lines.push('      ansible.builtin.copy:');
+        lines.push(`        dest: /etc/app/service_${i}.conf`);
+        lines.push('        content: |');
+        lines.push(`          worker_processes {{ worker_${i} }};`);
+        lines.push(`          listen {{ port_${i} }};`);
+        lines.push('          ssl on;');
+        lines.push(`      msg:   "{{worker_${i}+1}}"`);
+        lines.push(`      name: Configure service ${i}`);
+        lines.push('');
+      } else {
+        lines.push(`    - name: Ensure package ${i}`);
+        lines.push('      ansible.builtin.apt:');
+        lines.push(`        name: pkg-${i}`);
+        lines.push('        state: present');
+        lines.push('      when: true');
+        lines.push('');
+      }
+    }
+    lines.push('  handlers:');
+    for (let h = 0; h < 9; h++) {
+      lines.push(`    - listen: reload svc ${h}`);
+      lines.push('      ansible.builtin.service:');
+      lines.push(`        name: svc-${h}`);
+      lines.push('        state: restarted');
+      lines.push(`      name: Restart service ${h}`);
+      lines.push('');
+    }
+    expect(lines.length).toBeGreaterThanOrEqual(300);
+    const text = `${lines.join('\n')}\n`;
+
+    for (let w = 0; w < 10; w++) {
+      formatAnsibleDocument('file:///warmup.yml', text);
+    }
+
+    const samples: number[] = [];
+    let changed = false;
+    for (let s = 0; s < 5; s++) {
+      const start = performance.now();
+      const res = formatAnsibleDocument('file:///large.yml', text);
+      samples.push(performance.now() - start);
+      changed = res.changed;
+    }
+    samples.sort((a, b) => a - b);
+    const medianMs = samples[Math.floor(samples.length / 2)] ?? 999;
+
+    expect(changed).toBe(true);
+    expect(medianMs).toBeLessThan(20);
   });
 });

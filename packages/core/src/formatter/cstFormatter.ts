@@ -1,4 +1,4 @@
-import { Composer, CST, Parser } from 'yaml';
+import { CST } from 'yaml';
 import type {
   AnsibleDocumentKind,
   FormatDocumentResult,
@@ -7,9 +7,10 @@ import type {
   SourceRange,
 } from '../contracts/types.js';
 import { isPathExcludedByConfig, resolveFormatterOptions } from '../config/projectConfig.js';
-import { ANSIBLE_YAML_CUSTOM_TAGS, isOpaqueAnsibleTag } from '../parser/customTags.js';
+import { takeYamlCstForFormatting } from '../parser/cstCache.js';
+import { isOpaqueAnsibleTag } from '../parser/customTags.js';
 import { detectAnsibleDocument } from '../parser/heuristics.js';
-import { OffsetIndex } from '../parser/sourceMap.js';
+import type { OffsetIndex } from '../parser/sourceMap.js';
 import { formatJinjaSpacingInScalar } from './jinjaSpacing.js';
 import { normalizeBlockItemBoundaries, reorderAnsibleBlockMapItems } from './keyOrder.js';
 import { applyTextEdits, computeMinimalTextEdits } from './minimalDiff.js';
@@ -2407,27 +2408,12 @@ export function formatAnsibleDocument(
   let offsetIndex: OffsetIndex;
 
   try {
-    offsetIndex = new OffsetIndex(text);
-    const parser = new Parser();
-    cstTokens = [];
-    for (const tok of parser.parse(text)) {
-      cstTokens.push(tok);
-    }
-    const composer = new Composer({
-      keepSourceTokens: true,
-      strict: false,
-      prettyErrors: false,
-      customTags: ANSIBLE_YAML_CUSTOM_TAGS,
-    });
-    for (const doc of composer.compose(cstTokens, true, text.length)) {
-      if (doc.errors.length > 0) {
-        return skippedResult(text, 'syntax-error');
-      }
-    }
-
-    if (composer.streamInfo().errors.length > 0) {
+    const bundle = takeYamlCstForFormatting(text);
+    if (bundle.hasDocErrors || bundle.streamErrors.length > 0) {
       return skippedResult(text, 'syntax-error');
     }
+    cstTokens = bundle.cstTokens;
+    offsetIndex = bundle.offsetIndex;
   } catch (err) {
     void err;
     return skippedResult(text, 'syntax-error');

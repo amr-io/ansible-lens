@@ -1,4 +1,4 @@
-import { Composer, Parser, isMap, isPair, isScalar, isSeq } from 'yaml';
+import { isMap, isPair, isScalar, isSeq } from 'yaml';
 import type { Node as YamlNode, Pair as YamlPair, Scalar as YamlScalar, YAMLMap } from 'yaml';
 import type {
   AnsibleDocumentAst,
@@ -17,7 +17,8 @@ import type {
   VariableSourceKind,
   VarsFileRefNode,
 } from '../contracts/types.js';
-import { ANSIBLE_YAML_CUSTOM_TAGS, isOpaqueAnsibleTag } from './customTags.js';
+import { parseYamlCstReadOnly } from './cstCache.js';
+import { isOpaqueAnsibleTag } from './customTags.js';
 import { detectAnsibleDocument } from './heuristics.js';
 import { extractJinjaBlocksFromText, tokenizeJinjaBlock } from './jinja.js';
 import { OffsetIndex } from './sourceMap.js';
@@ -1134,18 +1135,22 @@ function fallbackJinjaScan(
   out: JinjaBlockNode[],
   opaqueTagRanges: readonly [number, number][],
 ): void {
+  if (!text.includes('{{') && !text.includes('{%') && !text.includes('{#')) {
+    void index;
+    return;
+  }
+  const seenOffsets = new Set<string>();
+  for (const existing of out) {
+    seenOffsets.add(`${existing.range.start.offset}:${existing.range.end.offset}`);
+  }
   const blocks = extractJinjaBlocksFromText(text, 0, 0, 0);
   for (const b of blocks) {
     if (isOffsetInOpaqueRange(b.range.start.offset, opaqueTagRanges)) {
       continue;
     }
-    // Avoid duplicating blocks already recorded at identical offset
-    const exists = out.some(
-      (existing) =>
-        existing.range.start.offset === b.range.start.offset &&
-        existing.range.end.offset === b.range.end.offset,
-    );
-    if (!exists) {
+    const key = `${b.range.start.offset}:${b.range.end.offset}`;
+    if (!seenOffsets.has(key)) {
+      seenOffsets.add(key);
       out.push(b);
     }
   }
@@ -1161,27 +1166,17 @@ export function parseAnsibleDocument(
   text: string,
   forcedKind?: AnsibleDocumentKind,
 ): AnsibleDocumentAst {
-  const index = new OffsetIndex(text);
   const detectedKind = forcedKind ?? detectAnsibleDocument(uri, text, false).kind;
-
-  const ctx: ParseContext = {
-    text,
-    index,
-    jinjaBlocks: [],
-    opaqueTagRanges: [],
-    duplicateKeys: [],
-    rawTruthyValues: [],
-    variables: [],
-    syntaxErrors: [],
-  };
 
   const plays: PlayNode[] = [];
   const topTasks: TaskNode[] = [];
   const topHandlers: TaskNode[] = [];
 
   if (text.trim().length === 0 || detectedKind === 'template') {
+    const emptyIndex = new OffsetIndex('');
+    const jinjaBlocks: JinjaBlockNode[] = [];
     if (detectedKind === 'template' && text.length > 0) {
-      fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
+      fallbackJinjaScan(text, emptyIndex, jinjaBlocks, []);
     }
     return {
       uri,
@@ -1190,29 +1185,34 @@ export function parseAnsibleDocument(
       plays,
       tasks: topTasks,
       handlers: topHandlers,
-      variables: ctx.variables,
-      jinjaBlocks: ctx.jinjaBlocks,
-      duplicateKeys: ctx.duplicateKeys,
-      rawTruthyValues: ctx.rawTruthyValues,
-      syntaxErrors: ctx.syntaxErrors,
+      variables: [],
+      jinjaBlocks,
+      duplicateKeys: [],
+      rawTruthyValues: [],
+      syntaxErrors: [],
     };
   }
 
   let effectiveKind: AnsibleDocumentKind = detectedKind;
+  let ctx: ParseContext | undefined;
 
   try {
-    const parser = new Parser();
-    const cstTokens = Array.from(parser.parse(text));
-    const composer = new Composer({
-      keepSourceTokens: true,
-      strict: false,
-      prettyErrors: false,
-      customTags: ANSIBLE_YAML_CUSTOM_TAGS,
-    });
-    const docs = Array.from(composer.compose(cstTokens, true, text.length));
-    collectSyntaxErrors(composer.streamInfo().errors, index, ctx.syntaxErrors);
+    const bundle = parseYamlCstReadOnly(text);
+    const index = bundle.offsetIndex;
+    ctx = {
+      text,
+      index,
+      jinjaBlocks: [],
+      opaqueTagRanges: [],
+      duplicateKeys: [],
+      rawTruthyValues: [],
+      variables: [],
+      syntaxErrors: [],
+    };
 
-    for (const doc of docs) {
+    collectSyntaxErrors(bundle.streamErrors, index, ctx.syntaxErrors);
+
+    for (const doc of bundle.docs) {
       collectSyntaxErrors(doc.errors, index, ctx.syntaxErrors);
 
       const root: YamlNode | null = doc.contents;
@@ -1253,29 +1253,55 @@ export function parseAnsibleDocument(
         collectJinjaFromNode(root, text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
       }
     }
+
+    // Ensure any Jinja2 blocks in malformed/unparsed lines, root scalars, or unvisited nodes are captured
+    fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
+
+    return {
+      uri,
+      kind: effectiveKind,
+      text,
+      plays,
+      tasks: topTasks,
+      handlers: topHandlers,
+      variables: ctx.variables,
+      jinjaBlocks: ctx.jinjaBlocks,
+      duplicateKeys: ctx.duplicateKeys,
+      rawTruthyValues: ctx.rawTruthyValues,
+      syntaxErrors: ctx.syntaxErrors,
+    };
   } catch (err) {
+    const index = ctx?.index ?? new OffsetIndex(text);
+    const finalCtx: ParseContext = ctx ?? {
+      text,
+      index,
+      jinjaBlocks: [],
+      opaqueTagRanges: [],
+      duplicateKeys: [],
+      rawTruthyValues: [],
+      variables: [],
+      syntaxErrors: [],
+    };
     const message = err instanceof Error ? err.message : 'Unknown YAML parse error';
-    ctx.syntaxErrors.push({
+    finalCtx.syntaxErrors.push({
       message,
       range: index.rangeAt(0, Math.min(text.length, 1)),
       code: 'YAML_FATAL_RECOVERED',
     });
+    fallbackJinjaScan(text, index, finalCtx.jinjaBlocks, finalCtx.opaqueTagRanges);
+
+    return {
+      uri,
+      kind: effectiveKind,
+      text,
+      plays,
+      tasks: topTasks,
+      handlers: topHandlers,
+      variables: finalCtx.variables,
+      jinjaBlocks: finalCtx.jinjaBlocks,
+      duplicateKeys: finalCtx.duplicateKeys,
+      rawTruthyValues: finalCtx.rawTruthyValues,
+      syntaxErrors: finalCtx.syntaxErrors,
+    };
   }
-
-  // Ensure any Jinja2 blocks in malformed/unparsed lines are still captured for completion & hover
-  fallbackJinjaScan(text, index, ctx.jinjaBlocks, ctx.opaqueTagRanges);
-
-  return {
-    uri,
-    kind: effectiveKind,
-    text,
-    plays,
-    tasks: topTasks,
-    handlers: topHandlers,
-    variables: ctx.variables,
-    jinjaBlocks: ctx.jinjaBlocks,
-    duplicateKeys: ctx.duplicateKeys,
-    rawTruthyValues: ctx.rawTruthyValues,
-    syntaxErrors: ctx.syntaxErrors,
-  };
 }
