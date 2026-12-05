@@ -9,6 +9,7 @@ export {
 export type {
   DiagnosticsInfoReport,
   DocsCtrlClickBehavior,
+  FormatConfiguration,
   InventoryInfo,
   LanguageServiceOptions,
   LintConfiguration,
