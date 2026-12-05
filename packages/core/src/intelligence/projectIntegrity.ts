@@ -4,8 +4,10 @@ import type {
   IWorkspaceFs,
   LintDiagnostic,
   PlayNode,
+  QuickFixAction,
   TaskNode,
 } from '../contracts/types.js';
+import { filterDiagnosticsByNoqa } from '../formatter/suppression.js';
 import { findClosestMatch } from './similarity.js';
 
 /**
@@ -853,9 +855,14 @@ export function checkProjectIntegrity(
   };
 
   const inventoryInfo = collectInventoryTargets(context, fs);
+  const visitedTasks = new Set<TaskNode>();
 
   const validateTaskList = (tasks: readonly TaskNode[], knownHandlers: Set<string>): void => {
     for (const task of tasks) {
+      if (visitedTasks.has(task)) {
+        continue;
+      }
+      visitedTasks.add(task);
       const shortMod = shortModuleName(task.moduleName);
       if (shortMod === 'include_role' || shortMod === 'import_role') {
         const nameParam = task.params.find((p) => p.name === 'name');
@@ -873,12 +880,38 @@ export function checkProjectIntegrity(
           if (!knownHandlers.has(trimmed)) {
             const suggestion = findClosestMatch(trimmed, Array.from(knownHandlers));
             const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+            const quickFixes: QuickFixAction[] = [];
+            if (suggestion && task.notify.length === 1 && task.notifyRange !== undefined) {
+              const rawNotify = ast.text.slice(
+                task.notifyRange.start.offset,
+                task.notifyRange.end.offset,
+              );
+              const rawTrimmed = rawNotify.trim();
+              if (
+                !rawTrimmed.startsWith('[') &&
+                !rawTrimmed.startsWith('-') &&
+                !rawTrimmed.includes('\n')
+              ) {
+                const quote =
+                  (rawTrimmed.startsWith("'") && rawTrimmed.endsWith("'")) ||
+                  (rawTrimmed.startsWith('"') && rawTrimmed.endsWith('"'))
+                    ? rawTrimmed[0]!
+                    : '';
+                quickFixes.push({
+                  title: `Replace with '${suggestion}'`,
+                  ruleId: 'missing-handler',
+                  isPreferred: true,
+                  safety: 'unsafe',
+                  edits: [{ range: task.notifyRange, newText: `${quote}${suggestion}${quote}` }],
+                });
+              }
+            }
             diagnostics.push({
               ruleId: 'missing-handler',
               message: `Handler '${trimmed}' notified by task is not defined in play or role handlers.${hint}`,
               severity: 'warning',
               range: task.notifyRange ?? task.range,
-              quickFixes: [],
+              quickFixes,
             });
           }
         }
@@ -954,5 +987,5 @@ export function checkProjectIntegrity(
     validateTaskList(ast.handlers, knownHandlers);
   }
 
-  return diagnostics;
+  return filterDiagnosticsByNoqa(diagnostics, ast.text);
 }
