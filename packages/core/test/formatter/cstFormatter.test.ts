@@ -6,6 +6,7 @@ import type {
   SourceRange,
 } from '../../src/contracts/types.js';
 import { OffsetIndex } from '../../src/parser/sourceMap.js';
+import { parseAnsibleDocument } from '../../src/parser/index.js';
 import {
   applyTextEdits,
   computeMinimalTextEdits,
@@ -1258,5 +1259,66 @@ describe('additional CST edge cases & options', () => {
       documentStart: false,
     });
     expect(rootBlock.formattedText).toBe('|\n  hello\n');
+  });
+
+  it('preserves explicit YAML tags on truthy plain scalars and guards partial range cuts across block scalars', () => {
+    const taggedInput = [
+      '---',
+      '- name: Explicit YAML tags',
+      '  hosts: all',
+      '  vars:',
+      '    str_yes: !!str yes',
+      '    mixed_seq: [!!str yes, no]',
+      '    mixed_map: { a: !!str on, b: off }',
+      '    plain_yes: yes',
+      '  tasks:',
+      '    - name: Tag list items',
+      '      ansible.builtin.debug:',
+      '        msg:',
+      '          - !!str no',
+      '          - yes',
+      '',
+    ].join('\n');
+    const taggedRes = formatAndVerify('file:///site.yml', taggedInput);
+    expect(taggedRes.formattedText).toBe(
+      [
+        '---',
+        '- name: Explicit YAML tags',
+        '  hosts: all',
+        '  vars:',
+        '    str_yes: !!str yes',
+        '    mixed_seq: [!!str yes, false]',
+        '    mixed_map: { a: !!str on, b: false }',
+        '    plain_yes: true',
+        '  tasks:',
+        '    - name: Tag list items',
+        '      ansible.builtin.debug:',
+        '        msg:',
+        '          - !!str no',
+        '          - true',
+        '',
+      ].join('\n'),
+    );
+
+    const misindentedBlock = [
+      '---',
+      '- name: Play',
+      '  hosts: all',
+      '  tasks:',
+      '  - name: Shell script',
+      '    ansible.builtin.shell: |',
+      '      echo "one"',
+      '      echo "two"',
+      '',
+    ].join('\n');
+    // Partial range ends on line 6 (`echo "one"`), cutting off before line 7 (`echo "two"`).
+    const partialRes = formatAnsibleRange(
+      'file:///site.yml',
+      misindentedBlock,
+      lineRange(misindentedBlock, 4, 6),
+    );
+    expect(partialRes.formattedText.split('\n')[7]).toBe('      echo "two"');
+    const parsed = parseAnsibleDocument('file:///site.yml', partialRes.formattedText, 'playbook');
+    expect(parsed.syntaxErrors).toEqual([]);
   });
 });

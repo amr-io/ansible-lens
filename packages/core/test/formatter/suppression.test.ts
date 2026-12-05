@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { scanFormattingSuppressions, type CommentSpan } from '../../src/formatter/suppression.js';
+import type { LintDiagnostic } from '../../src/contracts/types.js';
+import {
+  doesRuleSpecMatch,
+  extractCommentSpansFromText,
+  filterDiagnosticsByNoqa,
+  scanFormattingSuppressions,
+  scanNoqaSuppressions,
+  type CommentSpan,
+} from '../../src/formatter/suppression.js';
 
 describe('scanFormattingSuppressions', () => {
   it('handles # fmt: off .. # fmt: on and # ansible-lens: fmt-off .. fmt-on ranges', () => {
@@ -215,5 +223,86 @@ describe('scanFormattingSuppressions', () => {
     expect(info2.isLineFmtSuppressed(3)).toBe(true);
     expect(info2.isLineFmtSuppressed(4)).toBe(false);
     expect(info2.isRuleNoqaSuppressed(4, 'fqcn')).toBe(false);
+  });
+
+  it('extracts only true YAML comments via CST, supports aliases, and filters diagnostics with task-line lookup', () => {
+    expect(extractCommentSpansFromText('---\n- hosts: all\n')).toEqual([]);
+
+    const yamlText = [
+      '---',
+      '- name: Play # noqa: name[casing]',
+      '  hosts: all',
+      '  vars:',
+      '    s1: "literal # noqa: yaml[truthy] not a comment"',
+      "    s2: 'single ''# noqa'''",
+      '    script: |',
+      '      #!/bin/bash',
+      '      # noqa inside block scalar',
+      '  tasks:',
+      '    - name: Run script # noqa: fqcn[action-core]',
+      '      shell: echo hi',
+      '    # noqa: duplicate-keys, no-free-form[raw]',
+      '    - name: Next task',
+      '      debug: msg=hi',
+    ].join('\n');
+
+    const spans = extractCommentSpansFromText(yamlText);
+    expect(spans).toEqual([
+      { line: 1, text: '# noqa: name[casing]' },
+      { line: 10, text: '# noqa: fqcn[action-core]' },
+      { line: 12, text: '# noqa: duplicate-keys, no-free-form[raw]' },
+    ]);
+
+    const brokenText = [
+      '- name: "unclosed',
+      '  msg: "ok # noqa" # noqa: yaml[truthy]',
+      "  alt: 'it''s # not' # real",
+      '  bad: 1#notcomment',
+    ].join('\n');
+    const fallbackSpans = extractCommentSpansFromText(brokenText);
+    expect(fallbackSpans.map((s) => s.line)).toEqual([1, 2]);
+    expect(fallbackSpans[0]?.text).toBe('# noqa: yaml[truthy]');
+
+    expect(scanNoqaSuppressions('---\nno_comments: true\n').isRuleNoqaSuppressed(1, 'fqcn')).toBe(
+      false,
+    );
+
+    expect(doesRuleSpecMatch('yaml[key-duplicates]', 'duplicate-keys')).toBe(true);
+    expect(doesRuleSpecMatch('duplicate-keys', 'yaml[key-duplicates]')).toBe(true);
+    expect(doesRuleSpecMatch('fqcn[action-core]', 'fqcn')).toBe(true);
+    expect(doesRuleSpecMatch('fqcn', 'fqcn[action]')).toBe(true);
+    expect(doesRuleSpecMatch('no-free-form[raw]', 'no-free-form')).toBe(true);
+    expect(doesRuleSpecMatch('key-order[play]', 'key-order')).toBe(true);
+
+    const makeDiag = (ruleId: LintDiagnostic['ruleId'], line: number): LintDiagnostic => ({
+      ruleId,
+      message: ruleId,
+      severity: 'warning',
+      range: {
+        start: { line, column: 2, offset: 0 },
+        end: { line, column: 5, offset: 3 },
+      },
+      quickFixes: [],
+    });
+
+    const taskStartMap = new Map<number, number>([
+      [10, 10],
+      [11, 10],
+      [13, 13],
+      [14, 13],
+    ]);
+    const diags: LintDiagnostic[] = [
+      makeDiag('name[casing]', 1),
+      makeDiag('yaml-truthy', 4), // line 4 '#' is inside double-quoted string -> NOT suppressed
+      makeDiag('fqcn', 11), // line 11 belongs to task at line 10 which has `# noqa: fqcn[action-core]`
+      makeDiag('duplicate-keys', 13), // line 12 own-line comment applies to line 13
+      makeDiag('no-free-form', 14), // task line 13 suppresses via line 12 comment
+      makeDiag('unknown-module', 14), // not listed in noqa
+    ];
+    const remaining = filterDiagnosticsByNoqa(diags, yamlText, taskStartMap);
+    expect(remaining.map((d) => `${d.ruleId}@${d.range.start.line}`)).toEqual([
+      'yaml-truthy@4',
+      'unknown-module@14',
+    ]);
   });
 });

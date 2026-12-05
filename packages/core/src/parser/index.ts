@@ -9,4 +9,5 @@ export {
   VAULT_SCALAR_TAG,
   isOpaqueAnsibleTag,
 } from './customTags.js';
+export { parseYamlCstReadOnly, type ParsedYamlCstBundle } from './cstCache.js';
 export { parseAnsibleDocument } from './yamlParser.js';
