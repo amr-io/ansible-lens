@@ -1,0 +1,25 @@
+---
+  - name:   Multiline literal and folded block scalars
+    hosts :  all
+    gather_facts:   false
+    vars:
+        literal_script: |
+            #!/usr/bin/env bash
+            # This hash is inside a literal block scalar, not a YAML comment
+            echo "{{unspaced_var}}"
+            {%if feature_enabled%}
+            printf '%s\n' "enabled"
+            {%endif%}
+        folded_notes: >-
+            # Leading hash inside folded scalar text
+            Service endpoint {{api_host|default('localhost')}} listens on
+            port {{api_port}} without Jinja reformatting.
+    tasks:
+    - name:   Render multiline config content
+      ansible.builtin.copy:
+          dest: /etc/demo.sh
+          mode: "0755"
+          content: |
+            #!/bin/sh
+            # Keep script comment verbatim
+            echo "{{app_env}}"

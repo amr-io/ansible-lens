@@ -1,0 +1,28 @@
+# Clean-room fixture exercising all 7 safe autofix rules
+- hosts: all
+  gather_facts: no #inline truthy comment
+  vars:
+    app_env: production
+    is_enabled: yes
+  tasks:
+    #leading comment before out-of-order task
+    - when: "{{ is_enabled }}"
+      #no-space inline module comment
+      copy: src=app.conf dest=/etc/app.conf mode=0644
+      name: copy application config #inline task comment
+    - debug: msg="{{app_env|default('prod')}}"
+      name: print active environment
+    - always:
+        - debug:
+            msg: "cleanup step complete"
+          name: run block cleanup
+      rescue:
+        - debug:
+            msg: "recovery step complete"
+          name: run block recovery
+      block:
+        - command: uname -r # noqa: no-changed-when
+          name: inspect host kernel version
+      when: "{{ is_enabled }}"
+      name: execute guarded command block
+  name: configure production host

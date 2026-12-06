@@ -1,0 +1,20 @@
+---
+- name: Flow collections formatting
+  hosts: all
+  gather_facts: false
+  vars:
+    tight_map: {a: 1,b: 2}
+    spaced_map: {  x :  10 ,  y :  20  }
+    empty_map: {   }
+    list_nums: [ 1,2, 3 ]
+    list_words: [  alpha , beta  ]
+    empty_list: [  ]
+    nested_flow: { items: [ 1,2, 3 ], flags: {enabled: yes,strict: no} }
+    multiline_flow: {
+        first: 1,
+        second: 2
+    }
+  tasks:
+    - name: Print flow map
+      ansible.builtin.debug:
+        msg: "{{ tight_map }}"

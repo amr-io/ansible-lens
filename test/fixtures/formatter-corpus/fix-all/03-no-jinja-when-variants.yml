@@ -1,0 +1,36 @@
+---
+- name: Unwrap Jinja delimiters inside scalar and list when conditions
+  hosts: all
+  gather_facts: false
+  vars:
+    deploy_enabled: true
+    target_env: production
+    worker_count: 4
+    allow_reload: true
+  tasks:
+    - name: Check boolean scalar condition
+      ansible.builtin.debug:
+        msg: "deploy enabled"
+      when: "{{ deploy_enabled }}"
+
+    - name: Check equality expression scalar condition
+      ansible.builtin.debug:
+        msg: "production target"
+      when: "{{ target_env == 'production' }}"
+
+    - name: Check trimmed numeric comparison condition
+      ansible.builtin.debug:
+        msg: "multi-worker mode"
+      when: "{{- worker_count | int > 1 -}}"
+
+    - name: Check block-sequence list conditions
+      ansible.builtin.debug:
+        msg: "all block conditions met"
+      when:
+        - "{{ deploy_enabled }}"
+        - "{{ worker_count > 0 }}"
+
+    - name: Check flow-sequence list conditions
+      ansible.builtin.debug:
+        msg: "flow conditions met"
+      when: ["{{ allow_reload }}", "{{ target_env != 'dev' }}"]

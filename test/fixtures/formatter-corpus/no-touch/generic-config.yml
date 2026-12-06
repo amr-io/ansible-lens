@@ -1,0 +1,5 @@
+# Generic YAML configuration file without Ansible signatures
+service_name:   demo-service
+debug_mode:   yes
+endpoints: {primary:localhost,backup:127.0.0.1}
+retry_delays: [ 1,2, 5 ]

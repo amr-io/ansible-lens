@@ -1,0 +1,41 @@
+---
+#no-space top comment
+##multi-hash section header
+####
+- hosts: all #inline-play-hosts
+  gather_facts: false
+  handlers:
+    #handler leading comment
+    - listen: reload_service
+      ansible.builtin.service:
+        name: app
+        state: reloaded
+      #no-space handler name comment
+      name: Reload app service #inline-handler-name
+  tasks:
+    #task when comment
+    - when: is_ready #inline-when
+      ansible.builtin.copy: #inline-module
+        src: app.conf
+        dest: /etc/app.conf
+        mode: "0644"
+      register: copy_result
+      ##multi-hash before task name
+      name: Copy application configuration #inline-task-name
+    - always:
+        - ansible.builtin.debug:
+            msg: "cleanup complete"
+          name: Always cleanup step
+      rescue:
+        - ansible.builtin.debug:
+            msg: "recovery executed"
+          name: Rescue failure step
+      block:
+        - when: run_inner
+          ansible.builtin.debug:
+            msg: "inside block"
+          name: Run primary block step
+      when: enable_block
+      #no-space before block name
+      name: Manage guarded block
+  name: Reorder play, tasks, handlers, and blocks

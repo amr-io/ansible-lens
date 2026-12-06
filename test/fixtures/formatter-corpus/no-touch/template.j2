@@ -1,0 +1,8 @@
+# Jinja2 template should never be touched by YAML formatter or fix-all
+server {
+    listen {{http_port|default(8080)}};
+    server_name {{server_fqdn}};
+    {%if enable_tls%}
+    ssl_certificate {{tls_cert_path}};
+    {%endif%}
+}

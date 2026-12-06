@@ -1,0 +1,30 @@
+---
+- name: Verify noqa and fmt protections alongside unsuppressed auto-fixes
+  hosts: all
+  gather_facts: false
+  vars:
+    is_ready: true
+    greeting: hello
+    # yamllint disable
+    # fmt: off
+    fmt_off_flow:   {a:1,b:2}
+    # fmt: on
+    # yamllint enable
+  tasks:
+    - name: Suppressed short module stays intact
+      ping: # noqa: fqcn
+
+    - when: is_ready # noqa: key-order
+      name: Suppressed key-order stays intact
+      ansible.builtin.debug:
+        msg: "key order preserved"
+
+    # yamllint disable
+    - name: Keep fmt skip formatting intact
+      ansible.builtin.debug:
+        msg:   "Kept fmt skip spacing" # fmt: skip
+    # yamllint enable
+
+    - when: yes
+      debug: msg="{{greeting|upper}}"
+      name: unsuppressed sibling task is auto-fixed
