@@ -183,7 +183,7 @@ Flags unrecognized module options or nested `suboptions` and offers a 1-click re
     mode: '0644'
 ```
 
-### `missing-required-param` (`error` — 1-Click Quick-Fix)
+### `missing-required-param` (`error`)
 
 Flags tasks that omit a required module parameter (such as `path` on `ansible.builtin.stat` or `dest` on `ansible.builtin.copy`).
 
@@ -216,7 +216,7 @@ Validates static scalar values against the option's allowed `choices` list.
     state: started
 ```
 
-### `param-type-mismatch` (`warning` — 1-Click Quick-Fix)
+### `param-type-mismatch` (`warning`)
 
 Checks static YAML scalar/collection types against the module option's declared type (`bool`, `int`, `float`, `list`, `dict`, `str`). Skips values containing Jinja2 `{{ ... }}` expressions.
 
