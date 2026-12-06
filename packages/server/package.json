@@ -1,6 +1,6 @@
 {
   "name": "@ansible-lens/server",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Language Server Protocol implementation for Ansible Lens",
   "license": "MIT",
   "type": "module",
@@ -11,7 +11,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@ansible-lens/core": "0.1.2",
+    "@ansible-lens/core": "0.2.0",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-protocol": "^3.18.7",
     "vscode-languageserver-textdocument": "^1.0.12",

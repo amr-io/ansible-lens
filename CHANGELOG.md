@@ -4,6 +4,28 @@ All notable changes to **Ansible Lens** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0](https://github.com/amr-io/ansible-lens/compare/v0.1.2...v0.2.0) (2026-12-06)
+
+
+### Features
+
+* add # noqa suppression, semantic auto-fixes, LSP formatting, and VS Code integration ([3e7535d](https://github.com/amr-io/ansible-lens/commit/3e7535d290d55968dd303a1b469f23cb92d00e20))
+* **client:** add format settings, Format Document command, config watchers, and notices ([435f52d](https://github.com/amr-io/ansible-lens/commit/435f52d8a6b40c335cc169c89b8933bebd8e7e6a))
+* **core:** add # noqa filtering helpers, safe/unsafe contracts, and CST tag/range guards ([a48f0d3](https://github.com/amr-io/ansible-lens/commit/a48f0d308f76da1ad5edf536c22d1aa1365c50dd))
+* **core:** add clean-room CST Ansible formatter and project config discovery ([c5f6cfa](https://github.com/amr-io/ansible-lens/commit/c5f6cfa2f8ac870c41c94f91fcf55476a90777cf))
+* **core:** add config discovery, Jinja spacing, suppression, and minimal diff ([9eb4abe](https://github.com/amr-io/ansible-lens/commit/9eb4abe4145462bc7c02ab6d926bea24fcf4c99e))
+* **formatter:** add clean-room YAML CST formatter and range formatting ([aa7f606](https://github.com/amr-io/ansible-lens/commit/aa7f606e817170aa9c748aea36a45bd9c4364c63))
+* **linter:** add # noqa suppression, semantic rules, and safe multi-pass fix-all engine ([5081ccf](https://github.com/amr-io/ansible-lens/commit/5081ccf5abd7899f86362b64a7b0f64c1acb6fac))
+* **linter:** add yaml[line-length], O(N) CST/Jinja fast-paths, and &lt;20ms perf suite ([a3ff904](https://github.com/amr-io/ansible-lens/commit/a3ff904b0035d8c42fd7cb233fad9c9402ed84fc))
+* **lsp:** wire document/range formatting, source.fixAll.ansibleLens, and config watching ([294dd45](https://github.com/amr-io/ansible-lens/commit/294dd45adb14484106133d8fe00758949a978184))
+* **parser:** register !vault and !unsafe custom YAML tags and formatter contracts ([d87c2e5](https://github.com/amr-io/ansible-lens/commit/d87c2e5d1db073ba382a9512cd43ce481dc74220))
+
+
+### Performance Improvements
+
+* **core:** avoid redundant scalar offset lookups and stabilize perf test worker ([99f8936](https://github.com/amr-io/ansible-lens/commit/99f89367646ebd90732a8389401f87ce65e53c35))
+* **core:** fast-path noqa/key/module lookups and key-order QuickFix edits ([5eaa248](https://github.com/amr-io/ansible-lens/commit/5eaa248fe6fdd2068e1ff76f5bed8e7424c2c403))
+
 ## [Unreleased]
 
 ### Changed
