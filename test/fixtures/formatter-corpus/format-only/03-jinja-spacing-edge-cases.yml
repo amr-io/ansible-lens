@@ -1,0 +1,25 @@
+---
+- name: Jinja2 spacing edge cases
+  hosts: all
+  gather_facts: false
+  vars:
+    basic_expr: "{{var}}"
+    trim_expr: "{{-var-}}"
+    filter_expr: "{{app_name|default('x')}}"
+    stmt_expr: "{%if count>=1 and ready%}active{%endif%}"
+    tilde_concat: "{{prefix~suffix}}"
+    numeric_chain: "{{items.0.name}}"
+    dict_collision: "{{{'alpha':'one','beta':2}}}"
+    outer_brace_collision: "{ {{-trimmed-}} }"
+    raw_block: "{% raw %}{{raw_unformatted}}{% endraw %}"
+    comment_block: "{#keep_comment_verbatim#} {{x+1}}"
+    multiline_script: |
+      #!/bin/sh
+      echo "{{unspaced_in_literal}}"
+      {%if flag%}
+      echo "{{nested|default('x')}}"
+      {%endif%}
+  tasks:
+    - name: Print Jinja expressions
+      ansible.builtin.debug:
+        msg: "{{basic_expr}} {{-trim_expr-}} {{filter_expr|default('x')}}"

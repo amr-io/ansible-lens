@@ -1,0 +1,47 @@
+---
+- name: configure edge worker stack
+  hosts: all
+  gather_facts: false
+  vars:
+    prefix: "[edge]"
+  handlers:
+    - name: reload edge worker
+      listen: reload_worker
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+  tasks:
+    - name: deploy edge configuration file
+      ansible.builtin.copy:
+        src: edge.conf
+        dest: /etc/nginx/edge.conf
+        mode: "0644"
+      notify: reload_worker
+
+    - name: nginx | configure worker processes
+      ansible.builtin.debug:
+        msg: "configured worker pool"
+
+    - name: common | verify runtime directory
+      ansible.builtin.file:
+        path: /var/lib/edge
+        state: directory
+        mode: "0755"
+
+    - name: "{{ prefix }} publish status message" # noqa: name[template]
+      ansible.builtin.debug:
+        msg: "worker stack ready"
+
+    - name: safeguard critical worker rollout
+      block:
+        - name: execute primary rollout check
+          ansible.builtin.debug:
+            msg: "rollout check ok"
+      rescue:
+        - name: record rollout failure event
+          ansible.builtin.debug:
+            msg: "rollout failed"
+      always:
+        - name: finalize rollout bookkeeping
+          ansible.builtin.debug:
+            msg: "rollout finished"

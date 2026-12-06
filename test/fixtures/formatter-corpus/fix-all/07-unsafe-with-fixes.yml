@@ -1,0 +1,14 @@
+---
+- hosts: all
+  gather_facts: no
+  vars:
+    raw_pattern: !unsafe '{{ raw_template }}'
+    raw_snippet: !unsafe "{%if a+b%}keep{%endif%}"
+    app_label: worker
+  tasks:
+    - when: yes
+      debug: msg="{{app_label|upper}}"
+      name: print normalized application label
+    - copy: src=worker.cfg dest=/etc/worker.cfg mode=0644
+      name: deploy worker configuration
+  name: preserve unsafe values while auto-fixing tasks

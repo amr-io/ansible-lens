@@ -1,0 +1,7 @@
+---
+- name: Unquoted Jinja brace-colon collision
+  hosts: all
+  tasks:
+    - name: Print unquoted Jinja value
+      ansible.builtin.debug:
+        msg: {{ foo }}

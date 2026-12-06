@@ -75,6 +75,16 @@ async function withTemporaryContent<T>(
   }
 }
 
+function normalizeEol(text: string): string {
+  return text.replaceAll('\r\n', '\n');
+}
+
+function diagCode(diag: vscode.Diagnostic): string {
+  return typeof diag.code === 'object' && diag.code !== null
+    ? String(diag.code.value)
+    : String(diag.code ?? '');
+}
+
 function containsAnsibleDocsUrl(markdown: string): boolean {
   const open = markdown.indexOf('](');
   if (open === -1) {
@@ -194,6 +204,305 @@ async function verifyFlatFixture(workspaceRoot: string): Promise<void> {
     });
     assert.ok(actions.some((a) => a.title === 'Convert File to FQCN'));
   });
+
+  // Document Formatting (`vscode.executeFormatDocumentProvider`): prepends `---`, canonicalizes
+  // key order (`name:` first), normalizes `yes` -> `true`, Jinja spacing, and indentation while
+  // preserving inline comments & lowercase `name:` casing, and stays idempotent on a 2nd pass.
+  const messyPlaybook = [
+    '- hosts:   webservers',
+    '  become: yes',
+    '  vars:',
+    '    app_port: 8443',
+    '  tasks:',
+    '    - when: app_port == 8443',
+    '      ansible.builtin.copy:',
+    '          src: roles/webserver/files/index.html',
+    '          dest: /var/www/html/index.html',
+    "          mode: '0644' # inline comment",
+    '      name:   copy index on port {{app_port}}',
+  ].join('\n');
+  await withTemporaryContent(siteEditor, messyPlaybook, async (editedDoc) => {
+    const edits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+      'vscode.executeFormatDocumentProvider',
+      editedDoc.uri,
+      { insertSpaces: true, tabSize: 2 },
+    );
+    assert.ok(
+      edits && edits.length > 0,
+      'executeFormatDocumentProvider must return edits for messy playbook',
+    );
+    const wsEdit = new vscode.WorkspaceEdit();
+    wsEdit.set(editedDoc.uri, edits);
+    const applied = await vscode.workspace.applyEdit(wsEdit);
+    assert.ok(applied, 'WorkspaceEdit must apply document formatting edits');
+
+    const formatted = normalizeEol(editedDoc.getText());
+    assert.ok(formatted.startsWith('---\n'), 'Document formatting must prepend ---');
+    assert.ok(formatted.includes('become: true'), 'Document formatting must normalize yes -> true');
+    assert.ok(
+      formatted.includes('name: copy index on port {{ app_port }}'),
+      'Document formatting must normalize {{app_port}} spacing while preserving name casing',
+    );
+    assert.ok(
+      formatted.indexOf('name: copy index on port {{ app_port }}') <
+        formatted.indexOf('when: app_port == 8443'),
+      'name: must be reordered before when:',
+    );
+    assert.ok(
+      formatted.indexOf('when: app_port == 8443') < formatted.indexOf('ansible.builtin.copy:'),
+      'when: must remain before ansible.builtin.copy:',
+    );
+    assert.ok(
+      formatted.includes('        src: roles/webserver/files/index.html'),
+      'Document formatting must normalize over-indented task parameters',
+    );
+    assert.ok(
+      formatted.includes("mode: '0644' # inline comment"),
+      'Document formatting must preserve inline comments',
+    );
+
+    const secondPassEdits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+      'vscode.executeFormatDocumentProvider',
+      editedDoc.uri,
+      { insertSpaces: true, tabSize: 2 },
+    );
+    assert.equal(
+      secondPassEdits?.length ?? 0,
+      0,
+      'Document formatting must be idempotent (0 edits on 2nd pass)',
+    );
+  });
+
+  // Range Formatting (`vscode.executeFormatRangeProvider`): formats only Task 2 while
+  // leaving Task 1 outside the selected line range untouched.
+  const rangePlaybook = [
+    '---',
+    '- name: Range format play',
+    '  hosts: webservers',
+    '  tasks:',
+    '    - name: Task 1 untouched',
+    '      ansible.builtin.debug:',
+    '        msg: "{{untouched_var}}"',
+    '      become: yes',
+    '',
+    '    - ansible.builtin.debug:',
+    '          msg: "{{formatted_var}}"',
+    '      name: Task 2 formatted',
+  ].join('\n');
+  await withTemporaryContent(siteEditor, rangePlaybook, async (editedDoc) => {
+    const task2StartLine = findLineAndColumn(editedDoc, '- ansible.builtin.debug:').line;
+    const task2EndLine = findLineAndColumn(editedDoc, 'name: Task 2 formatted').line;
+    const task2Range = new vscode.Range(
+      new vscode.Position(task2StartLine, 0),
+      new vscode.Position(task2EndLine, editedDoc.lineAt(task2EndLine).text.length),
+    );
+    const rangeEdits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+      'vscode.executeFormatRangeProvider',
+      editedDoc.uri,
+      task2Range,
+      { insertSpaces: true, tabSize: 2 },
+    );
+    assert.ok(
+      rangeEdits && rangeEdits.length > 0,
+      'executeFormatRangeProvider must return edits for Task 2',
+    );
+    for (const edit of rangeEdits) {
+      assert.ok(
+        edit.range.start.line >= task2StartLine,
+        `Range edit must stay at or after Task 2 start line ${task2StartLine}`,
+      );
+    }
+    const wsEdit = new vscode.WorkspaceEdit();
+    wsEdit.set(editedDoc.uri, rangeEdits);
+    assert.ok(await vscode.workspace.applyEdit(wsEdit));
+
+    const updated = normalizeEol(editedDoc.getText());
+    assert.ok(
+      updated.includes('        msg: "{{untouched_var}}"\n      become: yes'),
+      'Task 1 outside selected range must remain untouched',
+    );
+    assert.ok(
+      updated.includes(
+        '    - name: Task 2 formatted\n      ansible.builtin.debug:\n        msg: "{{ formatted_var }}"',
+      ),
+      'Task 2 inside selected range must be formatted and reordered',
+    );
+  });
+
+  // Command `ansibleLens.formatDocument`: formats the active Ansible editor end-to-end.
+  const commandPlaybook = [
+    '- hosts:   webservers',
+    '  become: yes',
+    '  tasks:',
+    '    - ansible.builtin.debug:',
+    '          msg:   "Port {{http_port}}"',
+    '      name: Print port',
+  ].join('\n');
+  await withTemporaryContent(siteEditor, commandPlaybook, async (editedDoc) => {
+    await vscode.window.showTextDocument(editedDoc, { preview: false });
+    await vscode.commands.executeCommand('ansibleLens.formatDocument');
+    const formatted = await waitUntil(
+      'ansibleLens.formatDocument formats active editor',
+      async () => {
+        const current = normalizeEol(editedDoc.getText());
+        return current.startsWith('---\n') &&
+          current.includes('become: true') &&
+          current.includes('msg: "Port {{ http_port }}"')
+          ? current
+          : undefined;
+      },
+    );
+    assert.ok(
+      formatted.indexOf('name: Print port') < formatted.indexOf('ansible.builtin.debug:'),
+      'ansibleLens.formatDocument must reorder name: before module key',
+    );
+    assert.ok(
+      formatted.includes('        msg: "Port {{ http_port }}"'),
+      'ansibleLens.formatDocument must normalize indentation and Jinja spacing',
+    );
+  });
+
+  // Safe Auto-Fix (`source.fixAll.ansibleLens`): fixes fqcn, no-free-form, name[casing],
+  // no-jinja-when, and yaml-truthy while leaving unsafe `no-changed-when` untouched.
+  const fixAllPlaybook = [
+    '---',
+    '- name: Safe autofix play',
+    '  hosts: webservers',
+    '  vars:',
+    '    app_enabled: true',
+    '  tasks:',
+    '    - name: deploy config',
+    '      copy: src=/tmp/a dest=/tmp/b mode=0644',
+    '      become: yes',
+    '      when: "{{ app_enabled }}"',
+    '',
+    '    - name: Run unsafe command',
+    '      ansible.builtin.command: echo ok',
+  ].join('\n');
+  await withTemporaryContent(siteEditor, fixAllPlaybook, async (editedDoc) => {
+    const fullRange = new vscode.Range(
+      editedDoc.positionAt(0),
+      editedDoc.positionAt(editedDoc.getText().length),
+    );
+    const actions = await waitUntil('source.fixAll.ansibleLens code action', async () => {
+      const res = await vscode.commands.executeCommand<vscode.CodeAction[]>(
+        'vscode.executeCodeActionProvider',
+        editedDoc.uri,
+        fullRange,
+        vscode.CodeActionKind.SourceFixAll.value,
+      );
+      return res?.some(
+        (a) =>
+          a.kind?.value === 'source.fixAll.ansibleLens' ||
+          a.title === 'Ansible Lens: Fix All Safe Issues & Format' ||
+          a.title === 'Ansible Lens: Fix all auto-fixable issues',
+      )
+        ? res
+        : undefined;
+    });
+    const fixAllAction = actions.find(
+      (a) =>
+        a.kind?.value === 'source.fixAll.ansibleLens' ||
+        a.title === 'Ansible Lens: Fix All Safe Issues & Format' ||
+        a.title === 'Ansible Lens: Fix all auto-fixable issues',
+    );
+    assert.ok(fixAllAction?.edit, 'source.fixAll.ansibleLens must provide a WorkspaceEdit');
+    const applied = await vscode.workspace.applyEdit(fixAllAction.edit);
+    assert.ok(applied, 'WorkspaceEdit for source.fixAll.ansibleLens must apply');
+
+    const fixed = normalizeEol(editedDoc.getText());
+    assert.ok(fixed.includes('ansible.builtin.copy:'), 'Safe autofix must expand copy to FQCN');
+    assert.ok(fixed.includes('        src: /tmp/a'), 'Safe autofix must expand src parameter');
+    assert.ok(fixed.includes('        dest: /tmp/b'), 'Safe autofix must expand dest parameter');
+    assert.ok(
+      /mode:\s*['"]0644['"]/.test(fixed),
+      'Safe autofix must expand and quote mode parameter',
+    );
+    assert.ok(
+      !fixed.includes('copy: src=/tmp/a'),
+      'Safe autofix must replace free-form copy invocation',
+    );
+    assert.ok(
+      fixed.includes('name: Deploy config'),
+      'Safe autofix must capitalize task name casing',
+    );
+    assert.ok(
+      fixed.includes('when: "app_enabled"') || fixed.includes('when: app_enabled'),
+      'Safe autofix must unwrap Jinja delimiters in when:',
+    );
+    assert.ok(fixed.includes('become: true'), 'Safe autofix must normalize become: yes -> true');
+    assert.ok(
+      fixed.includes('ansible.builtin.command: echo ok'),
+      'Command task must remain intact',
+    );
+    assert.ok(
+      !fixed.includes('changed_when'),
+      'Unsafe no-changed-when must NOT be auto-fixed by SourceFixAll',
+    );
+  });
+
+  // `# noqa` suppression: `# noqa: fqcn` suppresses fqcn on debug: while sibling ping: still reports fqcn.
+  const noqaPlaybook = [
+    '---',
+    '- name: Play with noqa suppression',
+    '  hosts: webservers',
+    '  tasks:',
+    '    - name: Suppressed short debug # noqa: fqcn',
+    '      debug:',
+    '        msg: ok',
+    '',
+    '    - name: Unsuppressed short ping',
+    '      ping:',
+  ].join('\n');
+  await withTemporaryContent(siteEditor, noqaPlaybook, async (editedDoc) => {
+    const debugTaskLine = findLineAndColumn(editedDoc, 'Suppressed short debug').line;
+    const debugMsgLine = findLineAndColumn(editedDoc, 'msg: ok').line;
+    const pingLine = findLineAndColumn(editedDoc, '      ping:').line;
+    const diags = await waitUntil(
+      'fqcn diagnostic on ping: while debug # noqa: fqcn is suppressed',
+      async () => {
+        const current = vscode.languages.getDiagnostics(editedDoc.uri);
+        return current.some(
+          (d) =>
+            diagCode(d) === 'fqcn' && d.range.start.line === pingLine && d.message.includes('ping'),
+        )
+          ? current
+          : undefined;
+      },
+    );
+    const fqcnDiags = diags.filter((d) => diagCode(d) === 'fqcn');
+    assert.equal(
+      fqcnDiags.filter(
+        (d) => d.range.start.line >= debugTaskLine && d.range.start.line <= debugMsgLine,
+      ).length,
+      0,
+      'Task carrying # noqa: fqcn must have zero fqcn diagnostics',
+    );
+    assert.ok(
+      fqcnDiags.some((d) => d.range.start.line === pingLine),
+      'Unsuppressed sibling ping: task must report fqcn diagnostic',
+    );
+  });
+
+  // Polyglot non-interference: Kubernetes manifest must receive 0 formatting edits and 0 diagnostics.
+  const k8sPath = path.join(workspaceRoot, 'k8s-deployment.yml');
+  const k8sEditor = await openInEditor(k8sPath);
+  await new Promise((r) => setTimeout(r, 300));
+  const k8sFormatEdits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+    'vscode.executeFormatDocumentProvider',
+    k8sEditor.document.uri,
+    { insertSpaces: true, tabSize: 2 },
+  );
+  assert.equal(
+    k8sFormatEdits?.length ?? 0,
+    0,
+    'Kubernetes deployment YAML must receive 0 formatting edits from Ansible Lens',
+  );
+  assert.deepEqual(
+    vscode.languages.getDiagnostics(k8sEditor.document.uri),
+    [],
+    'Kubernetes deployment YAML must have 0 Ansible diagnostics',
+  );
 }
 
 async function verifyNestedMonorepoFixture(workspaceRoot: string): Promise<void> {
@@ -303,9 +612,6 @@ async function verifyNestedMonorepoFixture(workspaceRoot: string): Promise<void>
   // 3. Zero false-positive or duplicate missing-role errors in the nested monorepo,
   //    and zero diagnostics on .github/workflows/ci.yml.
   assert.deepEqual(vscode.languages.getDiagnostics(roleDoc.uri), []);
-
-  const diagCode = (d: vscode.Diagnostic): string =>
-    typeof d.code === 'object' && d.code !== null ? String(d.code.value) : String(d.code ?? '');
 
   // 4. notify: LocationLink originSelectionRange (full multi-word phrase) & non-clickability of `- name:` and `# comments`.
   const notifyItemPos = findLineAndColumn(roleDoc, '- Restart webapp service');
@@ -495,6 +801,16 @@ async function verifyNestedMonorepoFixture(workspaceRoot: string): Promise<void>
     [],
     'Open .j2 template must have 0 diagnostics even after defaults/main.yml tab was closed',
   );
+  const templateFormatEdits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+    'vscode.executeFormatDocumentProvider',
+    templateEditor.document.uri,
+    { insertSpaces: true, tabSize: 2 },
+  );
+  assert.equal(
+    templateFormatEdits?.length ?? 0,
+    0,
+    '.j2 template must receive 0 formatting edits from Ansible Lens',
+  );
 
   const templateProbe = `${templateBase}\nTAG="{{ `;
   await withTemporaryContent(templateEditor, templateProbe, async (editedTemplate) => {
@@ -643,6 +959,16 @@ async function verifyNestedMonorepoFixture(workspaceRoot: string): Promise<void>
     vscode.languages.getDiagnostics(ghaEditor.document.uri),
     [],
     'GitHub Actions workflow must have 0 Ansible diagnostics',
+  );
+  const ghaFormatEdits = await vscode.commands.executeCommand<vscode.TextEdit[]>(
+    'vscode.executeFormatDocumentProvider',
+    ghaEditor.document.uri,
+    { insertSpaces: true, tabSize: 2 },
+  );
+  assert.equal(
+    ghaFormatEdits?.length ?? 0,
+    0,
+    'GitHub Actions workflow must receive 0 formatting edits from Ansible Lens',
   );
 }
 

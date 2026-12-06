@@ -1,0 +1,26 @@
+- name:   Formatting suppression pragmas
+  hosts :  all
+  gather_facts:   no
+  vars:
+    formatted_before:   yes
+    # yamllint disable
+    # fmt: off
+    fmt_off_truthy:   yes
+    fmt_off_flow:   {a:1,b:2}
+    # fmt: on
+    # prettier-ignore
+    prettier_ignored_map: {  x:   yes , y: "{{a+b}}"  }
+    # ansible-lens-ignore
+    lens_ignored_list: [ 1,2, 3 ]
+    # fmt: skip
+    fmt_skip_own_line:   no
+    fmt_skip_inline:   yes # fmt: skip
+    # yamllint enable
+    formatted_after:   "{{a+b}}"
+  tasks:
+    # yamllint disable
+    - copy:   src=a dest=b # fmt: skip # noqa: fqcn
+    # yamllint enable
+    - name:   Normal task formatted
+      ansible.builtin.debug:
+          msg:   "{{status|default('ok')}}"

@@ -1,0 +1,30 @@
+---
+- name: Truthy values, quoted strings, mapping keys, and explicit tags
+  hosts: all
+  gather_facts: no
+  become: yes
+  ignore_errors: On
+  check_mode: off
+  diff: True
+  no_log: False
+  vars:
+    enabled_upper: YES
+    disabled_upper: NO
+    toggle_on: on
+    toggle_off: off
+    bool_title_true: True
+    bool_title_false: False
+    quoted_double: "yes"
+    quoted_single: 'no'
+    tagged_str_yes: !!str yes
+    tagged_str_no: !!str no
+    flow_truthy: { alpha: yes, beta: off, keep_q: "no" }
+    list_truthy: [on, False, 'yes']
+    # yamllint disable rule:truthy
+    on: keep_mapping_key_on
+    yes: keep_mapping_key_yes
+    # yamllint enable
+  tasks:
+    - name: Emit truthy summary
+      ansible.builtin.debug:
+        msg: "{{ enabled_upper }} {{ quoted_double }} {{ tagged_str_yes }}"

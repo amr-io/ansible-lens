@@ -1,0 +1,41 @@
+---
+- handlers:
+    # Handler key order and casing
+    - listen: restart_service
+      service: name=demo state=restarted enabled=yes
+      name: restart demo service
+  post_tasks:
+    - when: "{{ verify_post }}"
+      debug: msg="{{status_msg|default('done')}}"
+      name: verify service post-checks
+  tasks:
+    # Nested block inside block
+    - always:
+        - debug:
+            msg: "outer cleanup"
+          name: outer always cleanup
+      rescue:
+        - debug:
+            msg: "outer rescue"
+          name: outer rescue handler
+      block:
+        - always:
+            - debug:
+                msg: "inner cleanup"
+              name: inner always step
+          block:
+            - copy: src=service.conf dest=/etc/demo/service.conf mode=0644
+              notify: restart_service
+              name: install service configuration
+          name: inner deployment block
+      name: outer deployment block
+  pre_tasks:
+    - when: yes
+      ping:
+      name: verify host connectivity before deploy
+  vars:
+    verify_post: yes
+    status_msg: ok
+  hosts: all
+  gather_facts: no
+  name: deploy service with pre, main, post tasks, handlers, and nested blocks

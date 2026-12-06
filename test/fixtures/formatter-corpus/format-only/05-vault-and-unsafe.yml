@@ -1,0 +1,17 @@
+---
+  - name:   Vault and unsafe preservation
+    hosts :  all
+    gather_facts:   no
+    vars:
+        # Vault block stays verbatim (clean-room synthetic hex payload)
+        api_token: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          3031323334353637383961626364656630313233343536373839616263646566
+          6665646362613938373635343332313066656463626139383736353433323130
+          34323432
+        raw_expr: !unsafe '{{ raw_var }}'
+        raw_stmt: !unsafe "{%if a+b%}raw{%endif%}"
+    tasks:
+    - name:   Display safe placeholder
+      ansible.builtin.debug:
+          msg :   "{{display_value|default('ok')}}"

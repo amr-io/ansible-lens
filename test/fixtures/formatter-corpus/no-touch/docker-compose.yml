@@ -1,0 +1,11 @@
+services:
+  api:
+    image:   node:22-alpine
+    container_name:   demo-api
+    ports:
+    - "8080:8080"
+    environment:
+      LOG_LEVEL: info
+      ENABLE_METRICS: yes
+    volumes:
+    - ./data:/app/data

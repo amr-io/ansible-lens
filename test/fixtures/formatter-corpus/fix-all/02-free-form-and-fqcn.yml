@@ -1,0 +1,22 @@
+---
+- name: Convert free-form module calls and short names to structured FQCN
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Deploy application config file
+      copy: src=app.conf dest=/etc/app.conf owner=root group=root mode=0644
+
+    - name: Create service state directory
+      file: path=/var/lib/demo state=directory owner=root mode=0755
+
+    - name: Ensure nginx package is installed
+      apt: name=nginx state=present update_cache=yes
+
+    - name: Ensure nginx service is running
+      service: name=nginx state=started enabled=yes
+
+    - name: Render nginx configuration template
+      template: src=nginx.conf.j2 dest=/etc/nginx/nginx.conf mode=0644
+
+    - name: Ensure local hostname entry exists
+      lineinfile: path=/etc/hosts line="127.0.0.1 demo.local" state=present mode=0644

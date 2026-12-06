@@ -1,0 +1,7 @@
+---
+- name: "Unclosed quote syntax error
+  hosts: all
+  tasks:
+    - name: Unclosed flow mapping
+      ansible.builtin.debug:
+        msg: { key: "value"

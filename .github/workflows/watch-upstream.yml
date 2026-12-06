@@ -1,0 +1,160 @@
+name: Upstream Oracle Drift Watch
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  check-upstream:
+    name: Check Upstream ansible-lint & yamllint Drift
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check upstream ansible-lint and yamllint releases
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('node:fs');
+
+            const ciYaml = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+            const ansibleLintMatch = ciYaml.match(/ansible-lint==([0-9.]+)/);
+            const yamllintMatch = ciYaml.match(/yamllint==([0-9.]+)/);
+
+            if (!ansibleLintMatch || !ansibleLintMatch[1]) {
+              throw new Error(
+                'Could not extract pinned ansible-lint version (ansible-lint==<version>) from .github/workflows/ci.yml',
+              );
+            }
+            if (!yamllintMatch || !yamllintMatch[1]) {
+              throw new Error(
+                'Could not extract pinned yamllint version (yamllint==<version>) from .github/workflows/ci.yml',
+              );
+            }
+
+            const pinnedAnsibleLint = ansibleLintMatch[1];
+            const pinnedYamllint = yamllintMatch[1];
+
+            const [ansibleLintRelease, yamllintRelease] = await Promise.all([
+              github.rest.repos.getLatestRelease({
+                owner: 'ansible',
+                repo: 'ansible-lint',
+              }),
+              github.rest.repos.getLatestRelease({
+                owner: 'adrienverge',
+                repo: 'yamllint',
+              }),
+            ]);
+
+            const normalizeVersion = (tag) => String(tag || '').replace(/^v/i, '').trim();
+            const latestAnsibleLint = normalizeVersion(ansibleLintRelease.data.tag_name);
+            const latestYamllint = normalizeVersion(yamllintRelease.data.tag_name);
+
+            if (!latestAnsibleLint || !latestYamllint) {
+              throw new Error(
+                `Failed to parse upstream release versions (ansible-lint: "${ansibleLintRelease.data.tag_name}", yamllint: "${yamllintRelease.data.tag_name}")`,
+              );
+            }
+
+            const ansibleLintDrifted = pinnedAnsibleLint !== latestAnsibleLint;
+            const yamllintDrifted = pinnedYamllint !== latestYamllint;
+
+            const summaryLines = [
+              '## Upstream Oracle Drift Watch',
+              '',
+              '| Oracle Tool | Pinned | Latest | Status |',
+              '| --- | --- | --- | --- |',
+              `| \`ansible-lint\` | \`${pinnedAnsibleLint}\` | [\`${latestAnsibleLint}\`](${ansibleLintRelease.data.html_url}) | ${ansibleLintDrifted ? 'Drift detected' : 'Up to date'} |`,
+              `| \`yamllint\` | \`${pinnedYamllint}\` | [\`${latestYamllint}\`](${yamllintRelease.data.html_url}) | ${yamllintDrifted ? 'Drift detected' : 'Up to date'} |`,
+              '',
+            ];
+
+            await core.summary.addRaw(summaryLines.join('\n')).write();
+
+            core.info(`ansible-lint: pinned=${pinnedAnsibleLint}, latest=${latestAnsibleLint}`);
+            core.info(`yamllint: pinned=${pinnedYamllint}, latest=${latestYamllint}`);
+
+            if (!ansibleLintDrifted && !yamllintDrifted) {
+              core.info('All pinned upstream oracle versions are up to date.');
+              return;
+            }
+
+            const { data: openQaIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'qa',
+              per_page: 100,
+            });
+
+            const hasVersionToken = (text, version) => {
+              const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              return new RegExp(`(?:^|[^0-9.])${escaped}(?:$|[^0-9.])`).test(text);
+            };
+
+            const existingIssue = openQaIssues.find((issue) => {
+              if (issue.pull_request) {
+                return false;
+              }
+              const combined = `${issue.title || ''}\n${issue.body || ''}`;
+              const isDriftIssue = combined.toLowerCase().includes('upstream oracle drift');
+              return (
+                isDriftIssue &&
+                hasVersionToken(combined, latestAnsibleLint) &&
+                hasVersionToken(combined, latestYamllint)
+              );
+            });
+
+            if (existingIssue) {
+              core.info(
+                `Existing open drift issue #${existingIssue.number} already tracks ansible-lint ${latestAnsibleLint} and yamllint ${latestYamllint}; skipping creation.`,
+              );
+              return;
+            }
+
+            const title = `chore(qa): evaluate upstream oracle drift (ansible-lint ${latestAnsibleLint}, yamllint ${latestYamllint})`;
+            const body = [
+              '## Upstream Oracle Drift Detected',
+              '',
+              'The weekly upstream oracle drift watcher detected a difference between the oracle versions pinned in `.github/workflows/ci.yml` and the latest upstream releases.',
+              '',
+              '| Oracle Tool | Pinned | Latest | Status |',
+              '| --- | --- | --- | --- |',
+              `| \`ansible-lint\` | \`${pinnedAnsibleLint}\` | [\`${latestAnsibleLint}\`](${ansibleLintRelease.data.html_url}) | ${ansibleLintDrifted ? 'Drift detected' : 'Up to date'} |`,
+              `| \`yamllint\` | \`${pinnedYamllint}\` | [\`${latestYamllint}\`](${yamllintRelease.data.html_url}) | ${yamllintDrifted ? 'Drift detected' : 'Up to date'} |`,
+              '',
+              '### Clean-Room MIT Reminder',
+              '',
+              '> **IMPORTANT:** Ansible Lens is MIT-licensed. **NEVER** copy, port, or translate code from GPLv3-licensed `.py` sources in `ansible/ansible-lint` or `ansible/ansible`. Study public documentation, release notes, and black-box CLI outputs only, and implement all updates clean-room in TypeScript.',
+              '',
+              '### Verification Checklist',
+              '',
+              `- [ ] Review upstream release notes ([ansible-lint ${latestAnsibleLint}](${ansibleLintRelease.data.html_url}), [yamllint ${latestYamllint}](${yamllintRelease.data.html_url})) for rule, formatter, or configuration changes.`,
+              '- [ ] Bump pinned oracle versions (`ansible-lint==...`, `yamllint==...`) in `.github/workflows/ci.yml`.',
+              '- [ ] Run `node scripts/oracle-parity.mjs` against the updated pins and verify parity.',
+              '- [ ] Update `packages/core/test/formatter/corpus.test.ts` (and `test/fixtures/formatter-corpus/`) if new edge cases are found.',
+            ].join('\n');
+
+            const { data: createdIssue } = await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['qa'],
+            });
+
+            core.info(`Created upstream drift tracking issue #${createdIssue.number}: ${createdIssue.html_url}`);

@@ -1,0 +1,28 @@
+# Clean-room fixture: indentation, document-start, trailing spaces, blank lines, EOF newline
+  - name:   Normalize layout and indentation   
+    hosts :  all   
+    gather_facts:   false   
+
+
+
+    vars :
+        service_config:
+            listen_port:   8080   
+            allowed_hosts:
+            -   127.0.0.1   
+            - 10.0.0.10   
+
+
+
+    tasks:
+    - name:   Print normalized greeting   
+      ansible.builtin.debug:
+          msg:   "hello from ansible-lens"   
+
+
+
+    - name: Verify nested sequence indentation   
+      ansible.builtin.debug:
+          msg:
+          -   first item   
+          - second item   
