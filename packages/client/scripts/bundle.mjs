@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import esbuild from 'esbuild';
+import prettier from 'prettier';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,6 +72,32 @@ const rootNotices = path.resolve(repoRoot, 'THIRD_PARTY_NOTICES.md');
 if (fs.existsSync(rootNotices)) {
   fs.copyFileSync(rootNotices, path.resolve(clientRoot, 'THIRD_PARTY_NOTICES.md'));
 }
+
+async function syncClientReadme() {
+  const rootReadmePath = path.resolve(repoRoot, 'README.md');
+  if (!fs.existsSync(rootReadmePath)) {
+    return;
+  }
+
+  const clientReadmePath = path.resolve(clientRoot, 'README.md');
+  const rootReadme = fs.readFileSync(rootReadmePath, 'utf8').replace(/\r\n/g, '\n');
+  const rewritten = rootReadme
+    .replace(
+      /\]\(\.\/docs\/assets\/([^)]+)\)/g,
+      '](https://raw.githubusercontent.com/amr-io/ansible-lens/main/docs/assets/$1)',
+    )
+    .replace(/\]\(\.\/([^)]+)\)/g, '](https://github.com/amr-io/ansible-lens/blob/main/$1)');
+
+  const resolvedConfig = (await prettier.resolveConfig(clientReadmePath)) ?? {};
+  const formatted = await prettier.format(rewritten, {
+    ...resolvedConfig,
+    filepath: clientReadmePath,
+  });
+
+  fs.writeFileSync(clientReadmePath, formatted.replace(/\r\n/g, '\n'), 'utf8');
+}
+
+await syncClientReadme();
 
 await esbuild.build({
   ...sharedOptions,

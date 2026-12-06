@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import prettier from 'prettier';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldActivateForDocument, workspaceHasAnsibleCfg } from '../src/activation.js';
 import { createClientLogger } from '../src/logger.js';
@@ -127,7 +128,7 @@ describe('Ansible Lens VS Code Client — Smart Hybrid Activation, Grammar, Logg
     };
 
     expect(pkgJson.description).toBe(
-      'Fast Ansible language server, IntelliSense, and <20ms linter for YAML & Jinja2. No Python, WSL, or Docker.',
+      'Fast Ansible language server, IntelliSense, linter, and YAML/Jinja2 formatter. Runs natively on Windows, macOS, and Linux — no Python, WSL, or Docker.',
     );
     expect(pkgJson.repository.url).toBe('https://github.com/amr-io/ansible-lens');
     expect(pkgJson.qna).toBe('https://github.com/amr-io/ansible-lens/discussions');
@@ -345,6 +346,47 @@ describe('Stage 4 formatter manifest, notices, and client wiring', () => {
     expect(fs.existsSync(clientNoticesPath)).toBe(true);
     expect(fs.readFileSync(clientNoticesPath, 'utf8')).toBe(
       fs.readFileSync(rootNoticesPath, 'utf8'),
+    );
+  });
+
+  it('ships packages/client/README.md synced from root README.md with rewritten GitHub URLs', async () => {
+    const rootReadme = fs.readFileSync(path.join(REPO_ROOT, 'README.md'), 'utf8');
+    const clientReadmePath = path.join(CLIENT_ROOT, 'README.md');
+    const clientReadme = fs.readFileSync(clientReadmePath, 'utf8');
+
+    const rewritten = rootReadme
+      .replace(/\r\n/g, '\n')
+      .replace(
+        /\]\(\.\/docs\/assets\/([^)]+)\)/g,
+        '](https://raw.githubusercontent.com/amr-io/ansible-lens/main/docs/assets/$1)',
+      )
+      .replace(/\]\(\.\/([^)]+)\)/g, '](https://github.com/amr-io/ansible-lens/blob/main/$1)');
+
+    const resolvedConfig = (await prettier.resolveConfig(clientReadmePath)) ?? {};
+    const expectedClientReadme = (
+      await prettier.format(rewritten, {
+        ...resolvedConfig,
+        filepath: clientReadmePath,
+      })
+    ).replace(/\r\n/g, '\n');
+
+    expect(clientReadme).toBe(expectedClientReadme);
+    expect(clientReadme).not.toContain('](./');
+    expect(clientReadme).not.toContain('\r\n');
+    expect(clientReadme).toContain(
+      'https://raw.githubusercontent.com/amr-io/ansible-lens/main/docs/assets/demo-hover-docs.gif',
+    );
+    expect(clientReadme).toContain(
+      'https://raw.githubusercontent.com/amr-io/ansible-lens/main/docs/assets/demo-autocomplete.gif',
+    );
+    expect(clientReadme).toContain(
+      'https://raw.githubusercontent.com/amr-io/ansible-lens/main/docs/assets/demo-lint-quickfix.gif',
+    );
+    expect(clientReadme).toContain(
+      'https://github.com/amr-io/ansible-lens/blob/main/docs/configuration.md',
+    );
+    expect(clientReadme).toContain(
+      'https://github.com/amr-io/ansible-lens/blob/main/.github/workflows/benchmarks.yml',
     );
   });
 

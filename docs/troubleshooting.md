@@ -1,80 +1,80 @@
-# Ansible Lens — Troubleshooting Guide
+# Troubleshooting
 
-This guide covers common real-world setups including **Windows & nested monorepos**, **coexistence with `redhat.vscode-yaml` and `redhat.ansible`**, and **air-gapped / offline metadata packs**.
+Common fixes for formatting, config precedence, nested monorepos, extension coexistence, and offline setups.
 
----
+## Copying Diagnostics Info
 
-## 1. Copying Diagnostics Info for Support
+Before opening a bug report, run **`Ansible Lens: Copy Diagnostics Info`** from the VS Code Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`).
 
-Before filing an issue, open the VS Code Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) and run:
+It copies your OS version, VS Code version, extension version, detected `ansibleRoot`, configured root paths, loaded collection packs, indexed document/variable counts, and recent errors to the clipboard.
 
-> **`Ansible Lens: Copy Diagnostics Info`**
+## Formatting Didn't Change My File
 
-This copies a structured summary to your clipboard containing your OS version, VS Code version, extension version, detected `ansibleRoot`, configured root paths, loaded collection packs, indexed document/variable counts, and any recent server errors.
+If `Format Document` or Format on Save makes no changes, check these causes:
 
----
+- **Non-Ansible YAML detection:** Files matching Kubernetes (`apiVersion:` + `kind:`), Docker Compose (`services:`), or GitHub Actions (`.github/workflows/*.yml` or `on:` + `jobs:`) are skipped intentionally. For standalone Ansible files with non-standard names and no `ansible.cfg`, switch the VS Code language mode in the bottom-right status bar to `Ansible` or set `ansibleLens.ansible.rootPaths`.
+- **`.j2` Jinja2 templates:** Template files get completion, hover, and `undefined-variable` linting, but are never reformatted.
+- **YAML syntax errors or unquoted `{{ ... }}`:** Documents with broken YAML syntax or unquoted values like `msg: {{ foo }}` return zero edits so partial edits do not corrupt your file. Quote the value (`msg: '{{ foo }}'`) and format again.
+- **Suppression comments or exclusions:** Check for `# fmt: off`, `# fmt: skip`, `# prettier-ignore`, `# ansible-lens-ignore`, or a matching pattern in `.ansible-lint` `exclude_paths`.
+- **Formatter disabled or overridden:** Confirm `"ansibleLens.format.enabled": true`. If `redhat.vscode-yaml` or Prettier is your `[yaml]` `editor.defaultFormatter`, either update your language settings or run **`Ansible Lens: Format Document`** from the Command Palette. See [Quick Setup](./configuration.md#quick-setup).
 
-## 2. Nested Monorepos on Windows, macOS & Linux
+## A Rule or Formatting Style Ignores My VS Code Settings
 
-### Symptom
+Project config files take precedence over VS Code fallback settings so team repositories stay consistent:
 
-You open a repository root (e.g. `C:\repos\mcleaf\` or `/home/user/mcleaf/`) where Ansible lives inside a subfolder (`mcleaf/ansible/`), and previously saw false-positive `missing-role` errors or missing `vars_files:` variables.
+- **`.yamllint` overrides `ansibleLens.format.*`:** Settings in `.yamllint` (`line-length`, `indentation`, `truthy`, `document-start`, `comments`, `empty-lines`, `braces`, `brackets`) override `ansibleLens.format.lineLength` and default formatting options.
+- **`.ansible-lint` `skip_list` overrides formatting rules:** Skipping `yaml[truthy]`, `yaml[document-start]`, `yaml[comments]`, `key-order`, or `jinja[spacing]` in `.ansible-lint` disables those formatting transforms as well.
+- **Lint profile vs. `.ansible-lint`:** `.ansible-lint` `profile:` applies whenever `ansibleLens.lint.profile` is left at its `"moderate"` default. To override a project's `.ansible-lint` profile in VS Code, set `ansibleLens.lint.profile` to `"minimal"`, `"basic"`, or `"production"`, or override individual rules in `ansibleLens.lint.rules`.
 
-### How Ansible Lens Resolves Nested Roots
+File watchers automatically reload `.ansible-lint*` and `.yamllint*` whenever they change on disk; no VS Code restart is required.
 
-1. **Automatic `ansible.cfg` Discovery:** For every open YAML or `.j2` file, Ansible Lens walks upward from the file's directory toward the workspace root to find the nearest `ansible.cfg`, parses `roles_path` and `inventory` from `[defaults]`, and resolves all roles, handlers, templates, and `vars_files:` (including relative paths like `../../versions.yml`) against that Ansible root.
-2. **Automatic Directory Marker Discovery:** If no `ansible.cfg` is present, Ansible Lens walks upward to find the nearest parent directory containing `roles/`, `inventory/`, `inventories/`, `group_vars/`, or `host_vars/`.
-3. **Explicit Root Paths Override:** For custom monorepo layouts without `ansible.cfg`, add `ansibleLens.ansible.rootPaths` to `.vscode/settings.json`:
+## Nested Monorepos (Windows, macOS & Linux)
 
-```json
-{
-  "ansibleLens.ansible.rootPaths": ["ansible"]
-}
-```
+If you open a monorepo root (such as `C:\repos\my-app\` or `/home/user/my-app/`) where Ansible lives in a subfolder (`my-app/ansible/`), Ansible Lens finds the Ansible root in three steps:
 
----
-
-## 3. Coexistence with `redhat.vscode-yaml` & `redhat.ansible`
-
-### `redhat.vscode-yaml` (YAML Extension)
-
-Ansible Lens is specifically engineered to **coexist cleanly** with `redhat.vscode-yaml`:
-
-- Ansible Lens registers on `yaml`, `ansible`, `jinja`, and `*.j2` files using **Smart Hybrid Activation**.
-- Kubernetes manifests (`apiVersion:` + `kind:`), Docker Compose files (`services:`), and GitHub Actions workflows (`.github/workflows/*.yml` or `on:` + `jobs:`) are automatically ignored by Ansible Lens so `redhat.vscode-yaml` handles them without duplicate diagnostics or completion noise.
-
-### `redhat.ansible` (Red Hat Ansible Extension)
-
-If you have `redhat.ansible` installed alongside **Ansible Lens**:
-
-- Both extensions attach Language Servers to Ansible files, which can produce duplicate hover tooltips and require Python/WSL from `redhat.ansible`.
-- **Recommendation:** Disable `redhat.ansible` for the workspace (_Extensions > Ansible > Disable (Workspace)_) and keep files in standard `yaml` (or `ansible`) mode so **Ansible Lens** provides standalone, sub-20ms completions, `Ctrl+Click` module docs, and linting natively on Windows, macOS, and Linux.
-
----
-
-## 4. Air-Gapped Environments & Custom `manifestUrl`
-
-### How Collection Metadata Works
-
-- **Bundled Offline Pack:** `ansible.builtin` (`ansible.builtin.json.gz`) is bundled inside the `.vsix` and works 100% offline with no network calls.
-- **90+ Community Collection Packs:** The `metadata-latest` GitHub Release publishes 90+ `.json.gz` collection packs (`community.general`, `ansible.posix`, `community.docker`, `community.crypto`, `amazon.aws`, `kubernetes.core`, etc.) plus a SHA-256 `manifest.json`.
-- **Silent Auto-Download:** When `ansibleLens.metadata.autoDownload` is `true` (default), encountering a task like `ansible.posix.sysctl:` automatically downloads and SHA-256-verifies `ansible.posix.json.gz` into `~/.cache/ansible-lens/metadata/` and refreshes diagnostics in place.
-
-### Air-Gapped / Internal Mirror Setup
-
-1. Download `manifest.json` and the `.json.gz` collection packs from the [`metadata-latest` GitHub Release](https://github.com/amr-io/ansible-lens/releases/tag/metadata-latest) and host them on an internal HTTP server or artifact repository.
-2. Point `ansibleLens.metadata.manifestUrl` to your internal `manifest.json`:
+1. **Nearest `ansible.cfg`:** Walks upward from each open file toward the workspace root to locate `ansible.cfg` and reads `roles_path` and `inventory` from `[defaults]`.
+2. **Directory markers:** If no `ansible.cfg` exists, walks upward to the nearest directory containing `roles/`, `inventory/`, `inventories/`, `group_vars/`, or `host_vars/`.
+3. **Explicit `rootPaths`:** For custom folder layouts without `ansible.cfg` or standard markers, configure `ansibleLens.ansible.rootPaths` in `.vscode/settings.json`:
 
 ```json
 {
-  "ansibleLens.metadata.manifestUrl": "https://mirror.internal.example.com/ansible-lens/manifest.json"
+  "ansibleLens.ansible.rootPaths": ["infra/ansible"]
 }
 ```
 
-3. For completely offline workstations with no internal HTTP mirror, copy the `.json.gz` files and `manifest.json` directly into `~/.cache/ansible-lens/metadata/` (or `%USERPROFILE%\.cache\ansible-lens\metadata\` on Windows) and set:
+## Coexisting with `redhat.vscode-yaml` & `redhat.ansible`
 
-```json
-{
-  "ansibleLens.metadata.autoDownload": false
-}
-```
+- **`redhat.vscode-yaml`:** Ansible Lens leaves Kubernetes, Docker Compose, and GitHub Actions YAML files to `redhat.vscode-yaml`, so both extensions can stay enabled together. See [Quick Setup](./configuration.md#quick-setup) for formatter setup options.
+- **`redhat.ansible`:** Running both extensions on Ansible files attaches two language servers and produces duplicate hovers and diagnostics. If you use Ansible Lens, disable `redhat.ansible` for the workspace (`Extensions > Ansible > Disable (Workspace)`).
+
+## Offline / Verifiable `.vsix` Install
+
+### Verify and Install the `.vsix`
+
+1. Download `ansible-lens-<version>.vsix`, `sbom.cdx.json`, and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/amr-io/ansible-lens/releases).
+2. Verify the SHA-256 checksum and SLSA build provenance:
+   ```bash
+   sha256sum -c SHA256SUMS.txt
+   gh attestation verify ansible-lens-<version>.vsix --repo amr-io/ansible-lens
+   ```
+3. Install in VS Code:
+   ```bash
+   code --install-extension ansible-lens-<version>.vsix
+   ```
+
+### Air-Gapped Collection Metadata Packs
+
+`ansible.builtin` is bundled inside the `.vsix` and works offline with no configuration. For additional collections (`ansible.posix`, `community.general`, `kubernetes.core`, etc.):
+
+- **Internal HTTP mirror:** Download `manifest.json` and the `.json.gz` packs from the [`metadata-latest` GitHub Release](https://github.com/amr-io/ansible-lens/releases/tag/metadata-latest), host them internally, and set `ansibleLens.metadata.manifestUrl`:
+  ```json
+  {
+    "ansibleLens.metadata.manifestUrl": "https://mirror.internal.example.com/ansible-lens/manifest.json"
+  }
+  ```
+- **Completely offline workstation:** Copy `manifest.json` and the `.json.gz` files into `~/.cache/ansible-lens/metadata/` (or `%USERPROFILE%\.cache\ansible-lens\metadata\` on Windows) and disable background downloads:
+  ```json
+  {
+    "ansibleLens.metadata.autoDownload": false
+  }
+  ```
